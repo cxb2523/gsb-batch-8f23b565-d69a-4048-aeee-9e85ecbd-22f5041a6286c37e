@@ -1,0 +1,53 @@
+Chrome/157.0.8103.79, Intel(R) Core(TM) i9-10900X CPU @ 3.70GHz; window 1280x720; medians over 4 s after a 1.5 s warm-up; one engine at a time
+update = animation, transforms and world matrices on the CPU; submit = the renderer on the CPU. GPU time is not measured; it only shows in fps (display limit 60).
+
+bodies   drawn as    renderer                           fps   frame ms   update ms   submit ms   draw calls   build ms
+  2000   objects     WAMR3D · batched API              60.0       16.7        0.40        0.80         1926        310
+  2000   objects     WAMR3D · JS math + WebGPU         60.0       16.7        0.80        0.80         1932         57
+  2000   objects     WAMR3D · object API               60.0       16.7        0.60        1.00         1941        110
+  2000   objects     WAMR3D · batched API · WebGL      59.9       16.7        0.40        0.80         1955         13
+  2000   objects     WAMR3D · JS math + WebGL          60.0       16.7        0.70        0.80         1977         18
+  2000   objects     WAMR3D · object API · WebGL       60.0       16.7        0.70        1.00         1980         28
+  2000   objects     three.js · WebGPU                 58.0       16.7        1.20       13.60         1979        231
+  2000   objects     three.js · WebGL                  60.0       16.7        0.90        3.40         1979         51
+ 10000   objects     WAMR3D · batched API              60.0       16.7        1.80        3.50         9870         60
+ 10000   objects     WAMR3D · JS math + WebGPU         60.0       16.7        3.50        3.60         9896         54
+ 10000   objects     WAMR3D · object API               60.0       16.7        3.80        4.50         9878         70
+ 10000   objects     WAMR3D · batched API · WebGL      58.7       16.7        1.80        3.40         9796         34
+ 10000   objects     WAMR3D · JS math + WebGL          58.5       16.7        3.30        3.30         9763         21
+ 10000   objects     WAMR3D · object API · WebGL       59.7       16.7        3.90        4.40         9729         44
+ 10000   objects     three.js · WebGPU                 12.2       83.4        4.60       76.70         9712         69
+ 10000   objects     three.js · WebGL                  44.1       16.8        4.50       17.60         9707        116
+ 50000   objects     WAMR3D · batched API              37.8       33.3        8.60       17.60        48511         85
+ 50000   objects     WAMR3D · JS math + WebGPU         29.3       33.3       16.00       17.60        48646         84
+ 50000   objects     WAMR3D · object API               23.1       50.0       19.50       23.10        49139        202
+ 50000   objects     WAMR3D · batched API · WebGL      37.0       33.3        8.30       18.10        49792         59
+ 50000   objects     WAMR3D · JS math + WebGL          28.9       33.4       15.80       18.00        49996         46
+ 50000   objects     WAMR3D · object API · WebGL       21.2       50.0       20.40       26.10        50002        159
+ 50000   objects     three.js · WebGPU                  2.1      466.9       26.30      448.30        50003        205
+ 50000   objects     three.js · WebGL                   7.0      150.0       24.00      117.90        50002        493
+  2000   instanced   WAMR3D · batched API              60.0       16.7        0.40        0.20            5         49
+  2000   instanced   WAMR3D · JS math + WebGPU         60.0       16.7        0.80        0.30            5         38
+  2000   instanced   WAMR3D · object API               60.2       16.7        1.10        0.60            5         64
+  2000   instanced   WAMR3D · batched API · WebGL      60.0       16.7        0.50        0.30            5         10
+  2000   instanced   WAMR3D · JS math + WebGL          60.0       16.7        0.90        0.20            5         15
+  2000   instanced   WAMR3D · object API · WebGL       60.0       16.7        1.40        0.50            5         25
+  2000   instanced   three.js · WebGPU                 60.0       16.7        1.20        0.60            6         54
+  2000   instanced   three.js · WebGL                  60.0       16.7        1.40        0.30            5         29
+ 10000   instanced   WAMR3D · batched API              60.0       16.7        2.00        0.50            5         62
+ 10000   instanced   WAMR3D · JS math + WebGPU         60.0       16.7        3.60        0.50            5         62
+ 10000   instanced   WAMR3D · object API               60.0       16.7        5.30        1.90            5         95
+ 10000   instanced   WAMR3D · batched API · WebGL      59.7       16.7        2.00        0.40            5         34
+ 10000   instanced   WAMR3D · JS math + WebGL          59.0       16.7        3.70        0.40            5         20
+ 10000   instanced   WAMR3D · object API · WebGL       59.4       16.7        6.60        1.70            5         53
+ 10000   instanced   three.js · WebGPU                 60.0       16.7        6.60        1.60            6         72
+ 10000   instanced   three.js · WebGL                  60.0       16.7        6.20        1.00            5         56
+ 50000   instanced   WAMR3D · batched API              60.0       16.7        9.60        2.00            5         86
+ 50000   instanced   WAMR3D · JS math + WebGPU         51.9       16.7       16.90        2.00            5         87
+ 50000   instanced   WAMR3D · object API               24.1       33.5       30.60       10.20            5        227
+ 50000   instanced   WAMR3D · batched API · WebGL      60.0       16.7        9.50        1.30            5         60
+ 50000   instanced   WAMR3D · JS math + WebGL          54.2       16.7       16.70        1.40            5         50
+ 50000   instanced   WAMR3D · object API · WebGL       18.1       50.1       44.90        9.80            5        191
+ 50000   instanced   three.js · WebGPU                 20.3       50.0       40.80        7.50            6        198
+ 50000   instanced   three.js · WebGL                  19.9       50.0       43.40        6.30            5        180
+canvas 1280x720, device pixel ratio 1

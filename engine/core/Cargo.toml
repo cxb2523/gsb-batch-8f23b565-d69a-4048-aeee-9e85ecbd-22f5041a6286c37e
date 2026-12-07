@@ -1,0 +1,15 @@
+[package]
+name = "wamr-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Scene graph, transforms, geometry resources, and picking for WAMR3D"
+
+[dependencies]
+wamr-math = { path = "../math" }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lib]
+doctest = false

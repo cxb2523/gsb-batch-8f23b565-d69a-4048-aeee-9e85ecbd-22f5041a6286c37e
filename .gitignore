@@ -1,0 +1,42 @@
+# Rust / Cargo (every crate's build directory)
+target/
+**/*.rs.bk
+
+# WebAssembly packages (built by engine/bindings/build.mjs or wasm-pack)
+/dist/
+/pkg/
+*.tgz
+
+# Node.js / JavaScript
+node_modules/
+.npm-cache/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.log
+
+# Build outputs and caches
+/website/dist/
+/build/
+/three.js-r*/
+.parcel-cache/
+.vite/
+.wrangler/
+*.tsbuildinfo
+.eslintcache
+
+# Test output
+/parity/visual/out/
+coverage/
+
+# Environment and local tool settings
+.env
+.env.local
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
