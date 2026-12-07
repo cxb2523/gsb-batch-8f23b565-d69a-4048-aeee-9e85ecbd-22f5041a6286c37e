@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hookblast.local/maps/schema/map.schema.json",
+  "title": "HookblastMap",
+  "type": "object",
+  "required": ["id", "name", "width", "height", "tileSize", "fallDeathY", "pack", "visuals"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "name": { "type": "string", "minLength": 1 },
+    "width": { "type": "number", "exclusiveMinimum": 0 },
+    "height": { "type": "number", "exclusiveMinimum": 0 },
+    "tileSize": { "type": "number", "exclusiveMinimum": 0 },
+    "fallDeathY": { "type": "number" },
+    "pack": { "type": "string" },
+    "platforms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["x", "y", "width", "height", "skin"],
+        "properties": {
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "width": { "type": "number", "exclusiveMinimum": 0 },
+          "height": { "type": "number", "exclusiveMinimum": 0 },
+          "skin": { "type": "string" },
+          "collision": { "type": "boolean" },
+          "layer": { "type": "string" }
+        }
+      }
+    },
+    "collision": {
+      "type": "object",
+      "properties": {
+        "solids": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["x", "y", "width", "height"],
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "width": { "type": "number", "exclusiveMinimum": 0 },
+              "height": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          }
+        },
+        "spawnPoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["x", "y"],
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" }
+            }
+          }
+        }
+      }
+    },
+    "visuals": {
+      "type": "object",
+      "required": ["layers"],
+      "properties": {
+        "backgroundColor": { "type": "number" },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "items"],
+            "properties": {
+              "id": { "type": "string" },
+              "parallax": { "type": "number" },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["type", "asset"],
+                  "properties": {
+                    "type": { "enum": ["sprite", "strip", "tiledRegion"] },
+                    "asset": { "type": "string" },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "height": { "type": "number" },
+                    "flipX": { "type": "boolean" },
+                    "flipY": { "type": "boolean" },
+                    "rotation": { "type": "number" },
+                    "scale": { "type": "number" },
+                    "z": { "type": "number" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

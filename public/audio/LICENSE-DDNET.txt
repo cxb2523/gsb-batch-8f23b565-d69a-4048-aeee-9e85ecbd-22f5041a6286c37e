@@ -1,0 +1,16 @@
+Hookblast gameplay audio adaptations are licensed under the Creative Commons
+Attribution-ShareAlike 3.0 Unported license:
+
+https://creativecommons.org/licenses/by-sa/3.0/
+
+Source: DDNet 19.9 / Teeworlds data/audio
+Project: https://ddnet.org/
+
+Teeworlds Copyright (C) 2007-2014 Magnus Auvinen
+DDRace    Copyright (C) 2010-2011 Shereef Marzouk
+DDNet     Copyright (C)           Dennis Felsing
+
+Changes: WavPack sources were transcoded to OGG Vorbis. Grenade launch and
+explosion samples were shortened and faded for rapid-fire browser gameplay.
+
+See ATTRIBUTION.md for a short credit summary.

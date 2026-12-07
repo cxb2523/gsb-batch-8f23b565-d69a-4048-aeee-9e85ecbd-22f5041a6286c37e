@@ -1,0 +1,10 @@
+node_modules
+dist
+.git
+.wrangler
+*.log
+*.tsbuildinfo
+.vite
+docs
+logs
+agent-transcripts
