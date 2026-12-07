@@ -62,6 +62,7 @@ export class RoomClient {
   private pendingActions: ActionCommand[] = [];
   private previousWireButtons = { jump: false, fire: false, hook: false };
   private kind: RoomKind = 'private';
+  private inputSession = 0;
 
   get code(): string { return this.roomCode; }
   get connected(): boolean { return this.room?.connection.isOpen ?? false; }
@@ -136,6 +137,7 @@ export class RoomClient {
       handlers.onMessage({ ...message, type: 'welcome' });
     });
     room.onMessage('match.start', (message: Omit<Extract<ServerMessage, { type: 'match.start' }>, 'type'>) => {
+      this.inputSession = message.inputSession ?? 0;
       this.resetMatchCursor(message.eventEpoch, message.snapshot.nextEventId);
       handlers.onMessage({ ...message, type: 'match.start' });
     });
@@ -154,6 +156,11 @@ export class RoomClient {
       this.lastEventId = message.lastEventId;
       this.epoch = message.eventEpoch;
       this.pendingActions = [];
+      // Re-baseline button edges with the server's cleared wire state so held
+      // controls are re-announced once after a resync.
+      this.previousWireButtons = { jump: false, fire: false, hook: false };
+      const session = message.inputSessions?.[String(this.localPlayerId)];
+      if (session !== undefined) this.inputSession = session;
       handlers.onMessage({ ...message, type: 'resync.full' });
     });
     room.onMessage('checkpoint', () => this.emitState(room, handlers));
@@ -169,6 +176,7 @@ export class RoomClient {
     room.onDrop(() => {
       this.clearHeartbeat();
       this.pendingActions = [];
+      this.previousWireButtons = { jump: false, fire: false, hook: false };
       handlers.onDrop?.();
     });
     room.onReconnect(() => {
@@ -226,6 +234,7 @@ export class RoomClient {
       epoch: this.epoch,
       ackTick,
       lastEventId: this.lastEventId,
+      ...(this.inputSession > 0 ? { session: this.inputSession } : {}),
       sample: {
         sequence: newest.sequence,
         targetTick: newest.intendedTick,
@@ -270,6 +279,12 @@ export class RoomClient {
     this.epoch = eventEpoch;
     this.pendingEvents = [];
     this.lastEventId = Math.max(0, nextEventId - 1);
+    this.pendingActions = [];
+    this.previousWireButtons = { jump: false, fire: false, hook: false };
+  }
+
+  resetInputSession(): void {
+    this.inputSession = 0;
     this.pendingActions = [];
     this.previousWireButtons = { jump: false, fire: false, hook: false };
   }

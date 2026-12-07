@@ -33,6 +33,12 @@ export interface LobbySettings { arenaId: ArenaId; killTarget: number }
 export interface TickInputFrame {
   intendedTick: SimulationTick;
   sequence: number;
+  /**
+   * Input session the frame belongs to. Frames from a superseded session (a
+   * prior connection or a removed player) are dropped by the authority even if
+   * their sequence looks newer.
+   */
+  session?: number;
   input: PlayerInput;
 }
 
@@ -77,7 +83,7 @@ export type ServerPayload =
     roomKind?: RoomKind;
     startsInMs?: number;
   }
-  | { type: 'match.start'; snapshot: GameSnapshotV1; localPlayerId: EntityId; eventEpoch: number; serverNowMs?: number; tickOriginMs?: number }
+  | { type: 'match.start'; snapshot: GameSnapshotV1; localPlayerId: EntityId; eventEpoch: number; serverNowMs?: number; tickOriginMs?: number; inputSession?: number }
   | { type: 'state'; snapshot: GameSnapshotV1; events: GameEvent[]; serverNowMs: number; tickOriginMs: number; eventEpoch: number; lastProcessedInputByPlayer: Record<string, number> }
   | { type: 'match.end'; snapshot: GameSnapshotV1; results: MatchResult; eventEpoch: number; serverNowMs?: number; tickOriginMs?: number; nextArenaId?: ArenaId }
   | { type: 'inputTiming'; intendedTick: SimulationTick; timeLeftMs: number }
@@ -87,7 +93,7 @@ export type ServerPayload =
     playerId: EntityId;
     frames: TickInputFrame[];
   }
-  | { type: 'resync.full'; snapshot: GameSnapshotV1; eventEpoch: number; lastEventId: number }
+  | { type: 'resync.full'; snapshot: GameSnapshotV1; eventEpoch: number; lastEventId: number; inputSessions?: Record<string, number> }
   | { type: 'error'; message: string };
 
 export type ClientMessage = ClientPayload;

@@ -268,6 +268,35 @@ export class LocalPredictor {
   }
 
   /**
+   * Rebase local prediction onto a fresh authoritative snapshot and input
+   * session after a (re)join or reconnect. Unacknowledged frames from the
+   * previous session are discarded, and the local sequence counter restarts
+   * past the server's. When `joinPlayerId` is supplied this doubles as a
+   * fresh `start` for a slot that was previously (or concurrently) in use.
+   */
+  resumeSession(snapshot: GameSnapshotV1, joinPlayerId?: number): void {
+    if (joinPlayerId !== undefined) {
+      this.localPlayerId = joinPlayerId;
+      this.prediction = null;
+    }
+    if (!this.prediction || this.localPlayerId === 0) {
+      if (joinPlayerId === undefined) return;
+      this.start(snapshot, joinPlayerId);
+      return;
+    }
+    this.authSnapshot = predictionWorldSnapshot(snapshot, this.localPlayerId);
+    const local = this.authSnapshot.players.find((player) => player.id === this.localPlayerId);
+    this.localRing.clear();
+    this.remoteRings.clear();
+    this.sequence = local?.input.lastSequence ?? 0;
+    const tip = Math.max(this.predTick, snapshot.tick);
+    this.repredictTo(tip);
+    this.previousTipSnapshot = this.tipSnapshot;
+    this.tipSnapshot = this.prediction.createSnapshot();
+    this.resetVisualState();
+  }
+
+  /**
    * Advance local prediction one tick with the given input.
    * Intended tick is prediction.currentTick + 1 unless overridden.
    */

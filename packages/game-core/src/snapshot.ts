@@ -65,6 +65,16 @@ export interface ExplosionSnapshotV1 {
   radius: number;
 }
 
+/**
+ * Retired input high-water mark for a player id that no longer holds a seat.
+ * Kept in the snapshot so a restored authoritative simulation rejects the
+ * retired player's leftover frames after a same-id reseat.
+ */
+export interface InputSequenceFloorV1 {
+  playerId: number;
+  sequence: number;
+}
+
 export interface GameSnapshotV1 {
   version: 1;
   tick: SimulationTick;
@@ -73,8 +83,12 @@ export interface GameSnapshotV1 {
   nextEventId: number;
   spawnCursor: number;
   rngState: number;
+  /** Next unissued per-player input session, so restored sims never reuse one. */
+  nextInputSession?: number;
   mode: DeathmatchSnapshotV1;
   players: PlayerSnapshotV1[];
+  /** Optional so older snapshots remain loadable; absent means "no floors". */
+  inputSequenceFloors?: InputSequenceFloorV1[];
   grenades: GrenadeSnapshotV1[];
   explosions: ExplosionSnapshotV1[];
 }
@@ -126,6 +140,7 @@ export function restoreCharacter(snapshot: CharacterSnapshotV1): CharacterState 
 export function cloneInputState(state: PlayerInputState): PlayerInputState {
   return {
     lastSequence: state.lastSequence,
+    session: state.session,
     moveX: state.moveX,
     aimDirection: cloneVec2(state.aimDirection),
     aimDistance: state.aimDistance,

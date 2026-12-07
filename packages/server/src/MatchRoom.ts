@@ -36,6 +36,7 @@ const inputSchema = z.object({
   epoch: z.number().int().nonnegative(),
   ackTick: z.number().int().nonnegative(),
   lastEventId: z.number().int().nonnegative().default(0),
+  session: z.number().int().nonnegative().optional(),
   sample: z.object({
     sequence: z.number().int().nonnegative(),
     targetTick: z.number().int().nonnegative(),
@@ -185,14 +186,12 @@ export class MatchRoom extends Room<{ state: HookblastRoomState; client: Hookbla
     if (playerId === undefined) return;
     const player = this.state.players.get(String(playerId));
     if (player) player.connected = false;
-    const currentTick = this.authority.simulation?.currentTick ?? 0;
-    const sequence = (player?.inputSequence ?? 0) + 1;
-    this.authority.handleInput(playerId, currentTick, [{
-      intendedTick: currentTick + 1,
-      sequence,
-      input: { ...EMPTY_INPUT, aimDirection: { ...EMPTY_INPUT.aimDirection } },
-    }]);
+    // Release held state while the seat is reserved for reconnection. This
+    // bypasses the sequence channel: injecting a synthetic input frame could be
+    // rejected as stale (or bump the sequence past the reconnected client's).
+    this.authority.releasePlayerInput(playerId);
     this.wireInput.set(playerId, { ...EMPTY_INPUT, aimDirection: { ...EMPTY_INPUT.aimDirection } });
+    this.lastActionId.delete(playerId);
     this.allowReconnection(client, RECONNECT_SECONDS).catch(() => undefined);
   }
 
@@ -201,6 +200,11 @@ export class MatchRoom extends Room<{ state: HookblastRoomState; client: Hookbla
     if (playerId === undefined) return;
     const player = this.state.players.get(String(playerId));
     if (player) player.connected = true;
+    // Fresh input session: the client resumes a new sequence range and every
+    // frame from before the drop is discarded by the authority.
+    this.authority.reconnect(playerId);
+    this.wireInput.set(playerId, { ...EMPTY_INPUT, aimDirection: { ...EMPTY_INPUT.aimDirection } });
+    this.lastActionId.delete(playerId);
     this.sendCheckpoint(client, Math.max(0, this.state.nextEventId - 1));
   }
 
@@ -304,6 +308,7 @@ export class MatchRoom extends Room<{ state: HookblastRoomState; client: Hookbla
           localPlayerId: message.localPlayerId,
           eventEpoch: message.eventEpoch,
           snapshot: message.snapshot,
+          ...(message.inputSession === undefined ? {} : { inputSession: message.inputSession }),
         }, { afterNextPatch: true });
         return;
       case 'match.end':
@@ -433,6 +438,12 @@ export class MatchRoom extends Room<{ state: HookblastRoomState; client: Hookbla
     const held = this.wireInput.get(playerId) ?? { ...EMPTY_INPUT, aimDirection: { ...EMPTY_INPUT.aimDirection } };
     const frames: TickInputFrame[] = [];
     const currentTick = this.authority.simulation?.currentTick ?? 0;
+    // Frames from a superseded connection never advance the wire held-state or
+    // action cursor; they are dropped before touching room-level mirrors.
+    if (packet.session !== undefined) {
+      const activeSession = this.authority.simulation?.inputSessionFor(playerId) ?? 0;
+      if (activeSession > 0 && packet.session !== activeSession) return;
+    }
     let nextTick = currentTick + 1;
     let latestAction = this.lastActionId.get(playerId) ?? 0;
     let acceptedActions = 0;
@@ -463,6 +474,11 @@ export class MatchRoom extends Room<{ state: HookblastRoomState; client: Hookbla
       || sample.targetTick >= nextTick;
     if (needsFinalState) {
       frames.push({ intendedTick: Math.max(sample.targetTick, nextTick), sequence: sample.sequence, input: finalInput });
+    }
+    // Stamp the packet's session so the authority can drop frames from a
+    // superseded connection even when their sequence looks newer.
+    if (packet.session !== undefined && frames.length > 0) {
+      for (const frame of frames) frame.session = packet.session;
     }
     this.wireInput.set(playerId, finalInput);
     this.lastActionId.set(playerId, latestAction);

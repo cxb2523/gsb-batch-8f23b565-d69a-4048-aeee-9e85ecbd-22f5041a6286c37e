@@ -251,8 +251,43 @@ describe('NetworkSession', () => {
     expect(handlers.onAuthSnapshot).toHaveBeenCalledWith(newer);
   });
 
-  it('retains unsent inputs until transport accepts the batch', async () => {
-    const { session, fake } = createSession();
+  it('re-bases the local input sequence onto the server session after a full resync', async () => {
+    const { session, handlers } = createSession();
+    await session.connect('ROOM', 'YOU');
+    const { snapshot, playerId, sim } = bootSnapshot();
+    session.handleMessageForTest({ type: 'welcome', playerId, hostId: playerId } as ServerMessage);
+    session.handleMessageForTest({
+      type: 'match.start', snapshot, localPlayerId: playerId, serverNowMs: 0, tickOriginMs: 0,
+    } as ServerMessage);
+    session.ensureClocks(snapshot.tick);
+
+    for (let i = 0; i < 3; i++) session.advance(moveRight(), performance.now() + i * 16);
+    expect(session.localInputSequence).toBeGreaterThan(0);
+
+    session.suspend();
+    sim.step([]);
+    sim.step([]);
+    const newer = sim.createSnapshot();
+    // Simulate authority advancing that player's input sequence/session after reseat.
+    const local = newer.players.find((player) => player.id === playerId)!;
+    local.input.lastSequence = 40;
+    local.input.session = 3;
+
+    session.resumeFromSuspension();
+    session.handleMessageForTest({
+      type: 'resync.full', snapshot: newer, eventEpoch: 1, lastEventId: 0,
+    } as ServerMessage);
+
+    expect(handlers.onAuthSnapshot).toHaveBeenCalledWith(newer);
+    expect(session.localInputSequence).toBe(40);
+    expect(session.active).toBe(true);
+
+    // The next predicted frame continues from the server sequence, not the old one.
+    session.advance(moveRight(), performance.now() + 100);
+    expect(session.localInputSequence).toBeGreaterThan(40);
+  });
+
+  it('retains unsent inputs until transport accepts the batch', async () => {    const { session, fake } = createSession();
     await session.connect('ROOM', 'YOU');
     const { snapshot, playerId } = bootSnapshot();
     session.handleMessageForTest({ type: 'welcome', playerId, hostId: playerId } as ServerMessage);

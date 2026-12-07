@@ -100,7 +100,8 @@ function copyPlayer(out: PlayerSnapshotV1, source: PlayerSnapshotV1): void {
   Object.assign(out.physics.position, source.physics.position); Object.assign(out.physics.velocity, source.physics.velocity);
   Object.assign(out.physics.hook.position, source.physics.hook.position); Object.assign(out.physics.hook.direction, source.physics.hook.direction);
   Object.assign(out.aimDirection, source.aimDirection);
-  out.input.lastSequence = source.input.lastSequence; out.input.moveX = source.input.moveX;
+  out.input.lastSequence = source.input.lastSequence; out.input.session = source.input.session;
+  out.input.moveX = source.input.moveX;
   out.input.aimDistance = source.input.aimDistance; out.input.hook = source.input.hook;
   out.input.jump = source.input.jump;
   Object.assign(out.input.aimDirection, source.input.aimDirection);
@@ -109,6 +110,8 @@ function copyPlayer(out: PlayerSnapshotV1, source: PlayerSnapshotV1): void {
 export function copySnapshotInto(out: GameSnapshotV1, source: GameSnapshotV1): void {
   out.tick = source.tick; out.nextEntityId = source.nextEntityId; out.nextEventId = source.nextEventId;
   out.spawnCursor = source.spawnCursor; out.rngState = source.rngState;
+  out.nextInputSession = source.nextInputSession;
+  out.inputSequenceFloors = source.inputSequenceFloors?.map((floor) => ({ ...floor }));
   Object.assign(out.config, source.config); Object.assign(out.mode, source.mode);
   while (out.players.length < source.players.length) out.players.push(cloneSnapshot(source).players[out.players.length]!);
   out.players.length = source.players.length;

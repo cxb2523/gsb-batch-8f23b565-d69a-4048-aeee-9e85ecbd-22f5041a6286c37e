@@ -167,6 +167,55 @@ describe('Colyseus MatchRoom', () => {
     await Promise.all([host.leave(true), peer.leave(true)]);
   });
 
+  it('releases held input on drop and reconnects with a fresh session', async () => {
+    const host = await testServer.sdk.create<HookblastRoomState>('hookblast', { kind: 'private', name: 'HOST' }, HookblastRoomState);
+    const peer = await testServer.sdk.joinById<HookblastRoomState>(host.roomId, { name: 'PEER' }, HookblastRoomState);
+    host.send('start', { arenaId: 'skyline', killTarget: 15 });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const room = testServer.getRoomById<MatchRoom>(host.roomId);
+    const internals = room as unknown as {
+      authority: RoomAuthority;
+      onDrop(client: unknown): void;
+      onReconnect(client: unknown): void;
+      onLeave(client: unknown): void;
+      clients: unknown[];
+    };
+    internals.authority.phase = 'playing';
+    internals.authority.tickOriginMs = 1_000_000;
+    const peerId = internals.authority.players.find((player) => player.name === 'PEER')!.id;
+    const simulation = internals.authority.simulation!;
+    expect(simulation.inputSessionFor(peerId)).toBeGreaterThan(0);
+
+    const client = { userData: { playerId: peerId }, allowReconnection: () => Promise.resolve(), send: () => {} };
+    internals.onDrop(client);
+    const dropped = simulation.inputStateFor(peerId)!;
+    expect(dropped.hook).toBe(false);
+    expect(dropped.moveX).toBe(0);
+    expect(dropped.jump).toBe(false);
+    expect(internals.authority.inputs.get(peerId)?.size ?? 0).toBe(0);
+    const sessionBefore = simulation.inputSessionFor(peerId);
+
+    internals.onReconnect(client);
+    expect(simulation.inputSessionFor(peerId)).toBeGreaterThan(sessionBefore);
+    expect(simulation.inputStateFor(peerId)!.hook).toBe(false);
+    expect(internals.authority.inputs.get(peerId)?.size ?? 0).toBe(0);
+
+    // A late frame from before the reconnect is dropped even though its
+    // sequence is ahead of anything the new session has seen.
+    const tick = simulation.currentTick;
+    internals.authority.handleInput(peerId, 0, [{
+      intendedTick: tick + 2,
+      sequence: dropped.lastSequence + 10,
+      session: sessionBefore,
+      input: { moveX: 1, aimDirection: { x: 1, y: 0 }, jump: false, fire: true, hook: true },
+    }]);
+    expect(internals.authority.inputs.get(peerId)?.size ?? 0).toBe(0);
+    expect(simulation.inputStateFor(peerId)!.lastSequence).toBe(dropped.lastSequence);
+
+    await Promise.all([host.leave(true), peer.leave(true)]);
+  });
+
   it('preselects the next public arena during intermission', async () => {
     const client = await testServer.sdk.joinOrCreate<HookblastRoomState>('hookblast', { kind: 'public', name: 'SOLO' }, HookblastRoomState);
     const room = testServer.getRoomById<MatchRoom>(client.roomId);

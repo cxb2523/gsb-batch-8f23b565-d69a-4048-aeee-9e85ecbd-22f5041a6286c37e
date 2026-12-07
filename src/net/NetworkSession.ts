@@ -159,6 +159,11 @@ export class NetworkSession {
     return this.predictor.currentPredTick;
   }
 
+  /** Sequence counter the predictor currently owns (advanced by resume). */
+  get localInputSequence(): number {
+    return this.predictor.lastSequence;
+  }
+
   get reconciliationTelemetry(): ReconciliationTelemetry | null {
     return this.predictor.getReconciliationTelemetry();
   }
@@ -439,7 +444,7 @@ export class NetworkSession {
         if (this.inMatch) {
           this.interpolator.clear();
           this.interpolator.push(message.snapshot, []);
-          this.predictor.reconcile(message.snapshot);
+          this.predictor.resumeSession(message.snapshot);
           this.ackTick = message.snapshot.tick;
           this.eventEpoch = message.eventEpoch;
           this.lastEventId = message.lastEventId;
@@ -468,7 +473,10 @@ export class NetworkSession {
     this.onlineResults = null;
     this.interpolator.clear();
     this.interpolator.push(snapshot, []);
-    this.predictor.start(snapshot, localPlayerId);
+    // A (re)join can reuse this slot with a fresh authoritative input session.
+    // Resume from the snapshot instead of carrying any previous session's
+    // unacked local frames.
+    this.predictor.resumeSession(snapshot, localPlayerId);
     this.latestAim = null;
     this.unsentFrames = [];
     this.ackTick = snapshot.tick;

@@ -57,6 +57,7 @@ function makeSnapshot(overrides: {
         bestStreak: 0,
         input: {
           lastSequence: 0,
+          session: 0,
           moveX: 0,
           aimDirection: { x: 1, y: 0 },
           aimDistance: 100,

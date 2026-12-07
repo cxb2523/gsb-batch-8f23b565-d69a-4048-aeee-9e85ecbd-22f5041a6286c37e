@@ -4,6 +4,8 @@ import type { SimulationTick } from '../match';
 export interface TickInputEntry {
   intendedTick: SimulationTick;
   sequence: number;
+  /** Input session this entry belongs to (0 = untagged/legacy). */
+  session: number;
   input: PlayerInput;
 }
 
@@ -29,7 +31,7 @@ export class TickInputRing {
     this.entries.length = 0;
   }
 
-  push(intendedTick: SimulationTick, sequence: number, input: PlayerInput): void {
+  push(intendedTick: SimulationTick, sequence: number, input: PlayerInput, session = 0): void {
     if (!Number.isFinite(intendedTick) || !Number.isFinite(sequence)) return;
     const tick = Math.floor(intendedTick);
     if (tick < 1) return;
@@ -38,12 +40,15 @@ export class TickInputRing {
     const existingIndex = this.entries.findIndex((entry) => entry.intendedTick === tick);
     if (existingIndex >= 0) {
       const existing = this.entries[existingIndex]!;
-      if (sequence < existing.sequence) return;
-      this.entries[existingIndex] = { intendedTick: tick, sequence, input: sanitized };
+      // A lower session is a straggler from a previous connection: never let it
+      // overwrite newer-session state, regardless of sequence.
+      if (session < existing.session) return;
+      if (session === existing.session && sequence < existing.sequence) return;
+      this.entries[existingIndex] = { intendedTick: tick, sequence, session, input: sanitized };
       return;
     }
 
-    this.entries.push({ intendedTick: tick, sequence, input: sanitized });
+    this.entries.push({ intendedTick: tick, sequence, session, input: sanitized });
     this.entries.sort((a, b) => a.intendedTick - b.intendedTick || a.sequence - b.sequence);
     if (this.entries.length > this.capacity) {
       this.entries.splice(0, this.entries.length - this.capacity);
@@ -85,6 +90,16 @@ export class TickInputRing {
     }
   }
 
+  /**
+   * Drop every entry from a superseded session. Frames of a newer session are
+   * never discarded; stale ones can never come back.
+   */
+  pruneSessions(beforeSession: number): void {
+    if (beforeSession <= 0) return;
+    const keep = this.entries.filter((entry) => entry.session >= beforeSession);
+    this.entries.length = 0;
+    this.entries.push(...keep);
+  }
   newest(): TickInputEntry | null {
     return this.entries.length === 0 ? null : this.entries[this.entries.length - 1]!;
   }

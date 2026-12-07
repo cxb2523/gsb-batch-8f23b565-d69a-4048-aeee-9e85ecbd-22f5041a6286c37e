@@ -661,6 +661,28 @@ describe('LocalPredictor', () => {
     expect(predictor.getVisualOffset()).toEqual({ x: 0, y: 0 });
   });
 
+  it('resumeSession drops unacked frames and continues from the server sequence', () => {
+    const { snapshot, playerId, sim } = bootMatch();
+    const predictor = new LocalPredictor();
+    predictor.start(snapshot, playerId);
+    for (let i = 0; i < 4; i++) predictor.predict(moveRight());
+    expect(predictor.lastSequence).toBeGreaterThan(0);
+
+    sim.step([]);
+    sim.step([]);
+    const authSnapshot = sim.createSnapshot();
+    const local = authSnapshot.players.find((player) => player.id === playerId)!;
+    local.input.lastSequence = 25;
+    local.input.session = 2;
+
+    predictor.resumeSession(authSnapshot);
+    expect(predictor.lastSequence).toBe(25);
+    expect(predictor.currentPredTick).toBeGreaterThanOrEqual(authSnapshot.tick);
+    const resumed = predictor.predict(moveRight());
+    expect(resumed.sequence).toBe(26);
+    expect(predictor.simulation!.createSnapshot().players.find((player) => player.id === playerId)!.input.lastSequence).toBe(26);
+  });
+
   it('drains local explosion cosmetics once per predicted grenade', () => {
     const { snapshot, playerId } = bootMatch();
     const predictor = new LocalPredictor();

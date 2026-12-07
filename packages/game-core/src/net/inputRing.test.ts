@@ -9,7 +9,6 @@ const input = (moveX: number) => ({
   fire: false,
   hook: false,
 });
-
 describe('TickInputRing', () => {
   it('returns sticky last input with intendedTick <= query', () => {
     const ring = new TickInputRing();
@@ -63,5 +62,32 @@ describe('TickInputRing', () => {
     expect(ring.pendingAfter(19).map((entry) => [entry.intendedTick, entry.sequence])).toEqual([
       [20, 10], [21, 11], [22, 12],
     ]);
+  });
+
+  it('never lets an older session overwrite newer-session entries at the same tick', () => {
+    const ring = new TickInputRing();
+    ring.push(3, 1, input(-1), 1);
+    // Old-session frame with a huge sequence but the same tick must be rejected.
+    ring.push(3, 1_000_000, input(1), 0);
+    expect(ring.getForTick(3)?.session).toBe(1);
+    expect(ring.getForTick(3)?.input.moveX).toBe(-1);
+    // Newer session replaces even with a lower sequence.
+    ring.push(3, 2, input(0.5), 2);
+    expect(ring.getForTick(3)?.session).toBe(2);
+    expect(ring.getForTick(3)?.input.moveX).toBe(0.5);
+  });
+
+  it('pruneSessions drops stale-session entries and keeps current ones', () => {
+    const ring = new TickInputRing();
+    ring.push(1, 1, input(1), 1);
+    ring.push(2, 2, input(1), 1);
+    ring.push(3, 3, input(-1), 2);
+    ring.push(4, 4, input(-1), 2);
+
+    ring.pruneSessions(2);
+
+    expect(ring.getForTick(2)).toBeNull();
+    expect(ring.pendingAfter(0).map((entry) => entry.session)).toEqual([2, 2]);
+    expect(ring.getForTick(4)?.input.moveX).toBe(-1);
   });
 });

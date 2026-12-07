@@ -2,8 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_AVATAR_STYLE, playerAppearance } from '../appearance';
 import { TUNING } from '../config';
 import { Grenade } from '../entities';
+import type { PlayerInput } from '../input';
 import { RoomAuthority, type RoomAuthorityTransport } from './RoomAuthority';
 import type { EntityId, ServerPayload } from './protocol';
+
+const baseInput = (overrides: Partial<PlayerInput> = {}): PlayerInput => ({
+  moveX: 0,
+  aimDirection: { x: 1, y: 0 },
+  jump: false,
+  fire: false,
+  hook: false,
+  ...overrides,
+});
 
 function mockTransport() {
   const sent: Array<{ playerId: EntityId; message: ServerPayload }> = [];
@@ -282,5 +292,180 @@ describe('RoomAuthority', () => {
     const full = room.joinActive('F');
     expect(full).toEqual({ ok: false, outcome: 'full', error: 'Room is full' });
     expect(room.humanCount).toBe(4);
+  });
+
+  it('gives a mid-match joiner a fresh input session and rejects superseded frames', () => {
+    const { transport, setNow } = mockTransport();
+    const room = new RoomAuthority(transport, 'PUBLIC');
+    const host = room.join('HOST');
+    if (!host.ok) return;
+    room.finalizeJoin(host.player);
+    room.fillWithBots(4);
+    room.start(host.player.id, 'hookcrypt', 15);
+    setNow(1_003_000);
+    room.wake();
+    setNow(1_003_034);
+    room.wake();
+
+    // The replaced bot had accumulated input state and a sequence history.
+    const bot = room.players.find((player) => player.isBot)!;
+    const botSim = room.simulation!.players.find((player) => player.id === bot.id)!;
+    room.handleInput(bot.id, 0, [{ intendedTick: 1, sequence: 40, input: baseInput({ moveX: 1, hook: true }) }]);
+    setNow(1_003_051);
+    room.wake();
+
+    const joined = room.joinActive('LATE');
+    expect(joined.ok).toBe(true);
+    if (!joined.ok) return;
+    const late = room.simulation!.players.find((player) => player.id === joined.player.id)!;
+    const state = room.simulation!.createSnapshot().players.find((player) => player.id === joined.player.id)!.input;
+    expect(state.lastSequence).toBe(0);
+    expect(state.moveX).toBe(0);
+    expect(state.hook).toBe(false);
+    expect(state.jump).toBe(false);
+    expect(late.hook).toBeUndefined();
+    expect(room.simulation!.inputSessionFor(joined.player.id)).toBeGreaterThan(0);
+
+    // A frame from the replaced bot's session cannot drive the new player.
+    room.handleInput(joined.player.id, 0, [{
+      intendedTick: room.simulation!.currentTick + 1,
+      sequence: 41,
+      session: 1,
+      input: baseInput({ moveX: -1, hook: true, fire: true }),
+    }]);
+    setNow(1_003_068);
+    room.wake();
+    const after = room.simulation!.createSnapshot().players.find((player) => player.id === joined.player.id)!;
+    expect(after.input.lastSequence).toBe(0);
+    expect(after.input.hook).toBe(false);
+    expect(late.velocity.x).toBe(0);
+    expect(late.kills).toBe(0);
+    void botSim;
+  });
+
+  it('clears pending input when a player is removed and never reuses held state', () => {
+    const { transport, setNow } = mockTransport();
+    const room = new RoomAuthority(transport, 'PUBLIC');
+    const host = room.join('HOST');
+    if (!host.ok) return;
+    room.finalizeJoin(host.player);
+    const peer = room.join('PEER');
+    if (!peer.ok) return;
+    room.finalizeJoin(peer.player);
+    room.start(host.player.id, 'skyline', 15);
+    setNow(1_003_000);
+    room.wake();
+    setNow(1_003_017);
+    room.wake();
+
+    room.handleInput(peer.player.id, 0, [
+      { intendedTick: room.simulation!.currentTick + 1, sequence: 1, input: baseInput({ moveX: 1, hook: true }) },
+      { intendedTick: room.simulation!.currentTick + 2, sequence: 2, input: baseInput({ moveX: 1, hook: true }) },
+    ]);
+    room.disconnect(peer.player.id);
+    // Soft-end resets to lobby under 2 players; restore an active match instead.
+    expect(room.phase).toBe('lobby');
+    // Any lingering frames for the departed player must not survive into a
+    // newly added player with the same id.
+    const rejoin = room.join('PEER');
+    if (!rejoin.ok) return;
+    expect(rejoin.player.id).not.toBe(peer.player.id);
+    expect(room.inputs.has(peer.player.id)).toBe(false);
+  });
+
+  it('releasePlayerInput clears held controls without consuming a sequence', () => {
+    const { transport, setNow } = mockTransport();
+    const room = new RoomAuthority(transport, 'ABCD');
+    const a = room.join('A');
+    const b = room.join('B');
+    if (!a.ok || !b.ok) return;
+    room.finalizeJoin(a.player);
+    room.finalizeJoin(b.player);
+    room.start(a.player.id, 'skyline', 15);
+    setNow(1_003_000);
+    room.wake();
+    setNow(1_003_017);
+    room.wake();
+
+    room.handleInput(a.player.id, 0, [{ intendedTick: room.simulation!.currentTick + 1, sequence: 1, input: baseInput({ moveX: 1, hook: true }) }]);
+    setNow(1_003_034);
+    room.wake();
+    const player = room.simulation!.players.find((entry) => entry.id === a.player.id)!;
+    expect(player.hook).toBeDefined();
+
+    const velocityAfterRelease = player.velocity.x;
+    room.releasePlayerInput(a.player.id);
+    const released = room.simulation!.createSnapshot().players.find((entry) => entry.id === a.player.id)!;
+    expect(released.input.hook).toBe(false);
+    expect(released.input.moveX).toBe(0);
+    expect(released.input.jump).toBe(false);
+    // The sequence high-water mark is preserved for the next session check.
+    expect(released.input.lastSequence).toBe(1);
+    expect(room.inputs.get(a.player.id)?.size ?? 0).toBe(0);
+
+    setNow(1_003_051);
+    room.wake();
+    const later = room.simulation!.createSnapshot().players.find((entry) => entry.id === a.player.id)!;
+    expect(later.input.hook).toBe(false);
+    expect(player.hook).toBeUndefined();
+    // Held moveX no longer accelerates the body (no air control applied).
+    expect(player.velocity.x).toBeLessThanOrEqual(velocityAfterRelease);
+  });
+
+  it('reconnect starts a new session, clears held input, and drops pre-drop frames', () => {
+    const { transport, setNow } = mockTransport();
+    const room = new RoomAuthority(transport, 'ABCD');
+    const a = room.join('A');
+    const b = room.join('B');
+    if (!a.ok || !b.ok) return;
+    room.finalizeJoin(a.player);
+    room.finalizeJoin(b.player);
+    room.start(a.player.id, 'skyline', 15);
+    setNow(1_003_000);
+    room.wake();
+    setNow(1_003_017);
+    room.wake();
+
+    const tick = room.simulation!.currentTick;
+    room.handleInput(a.player.id, 0, [{ intendedTick: tick + 1, sequence: 1, input: baseInput({ moveX: 1, hook: true, jump: true }) }]);
+    setNow(1_003_034);
+    room.wake();
+    const player = room.simulation!.players.find((entry) => entry.id === a.player.id)!;
+    expect(player.hook).toBeDefined();
+    const oldSession = room.simulation!.inputSessionFor(a.player.id);
+    const oldSequence = room.simulation!.createSnapshot().players.find((entry) => entry.id === a.player.id)!.input.lastSequence;
+
+    const resumed = room.reconnect(a.player.id);
+    expect(resumed.accepted).toBe(true);
+    expect(resumed.session).toBeGreaterThan(oldSession);
+
+    // Late frames from before the drop are rejected outright.
+    room.handleInput(a.player.id, 0, [{
+      intendedTick: room.simulation!.currentTick + 1,
+      sequence: oldSequence + 30,
+      session: oldSession,
+      input: baseInput({ moveX: -1, hook: true, fire: true }),
+    }]);
+    expect(room.inputs.get(a.player.id)?.size).toBe(0);
+
+    setNow(1_003_051);
+    room.wake();
+    const snapshot = room.simulation!.createSnapshot().players.find((entry) => entry.id === a.player.id)!;
+    expect(snapshot.input.lastSequence).toBe(oldSequence);
+    expect(snapshot.input.hook).toBe(false);
+    expect(snapshot.input.moveX).toBe(0);
+
+    // Frames from the resumed session are accepted and drive the body.
+    room.handleInput(a.player.id, 0, [{
+      intendedTick: room.simulation!.currentTick + 1,
+      sequence: oldSequence + 31,
+      session: resumed.session,
+      input: baseInput({ moveX: 1 }),
+    }]);
+    setNow(1_003_068);
+    room.wake();
+    const advanced = room.simulation!.createSnapshot().players.find((entry) => entry.id === a.player.id)!;
+    expect(advanced.input.lastSequence).toBe(oldSequence + 31);
+    expect(advanced.input.moveX).toBe(1);
   });
 });

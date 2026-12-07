@@ -20,12 +20,13 @@ export { Grenade, Player } from './entities';
 export type { Explosion } from './entities';
 export {
   EMPTY_INPUT,
+  clearHeldPlayerInput,
   createPlayerInputState,
   framesFromInputs,
   resolvePlayerInputs,
   sanitizePlayerInput,
 } from './input';
-export type { PlayerInput, PlayerInputFrame, PlayerInputState } from './input';
+export type { PlayerInput, PlayerInputFrame, PlayerInputState, ResolvePlayerInputOptions } from './input';
 export { LocalInputSource } from './LocalInputSource';
 export { BotController, hasGroundAhead } from './bots/BotController';
 export { createMatchConfig } from './match';
@@ -58,10 +59,17 @@ export type {
   GameSnapshotV1,
   GrenadeSnapshotV1,
   HookSnapshotV1,
+  InputSequenceFloorV1,
   PlayerSnapshotV1,
 } from './snapshot';
 export { Simulation } from './Simulation';
-export type { GameEvent, RemovePlayerOptions, SimulationStepOptions, SimulationStepResult } from './Simulation';
+export type {
+  AddPlayerOptions,
+  GameEvent,
+  RemovePlayerOptions,
+  SimulationStepOptions,
+  SimulationStepResult,
+} from './Simulation';
 export { TickInputRing } from './net/inputRing';
 export type { TickInputEntry } from './net/inputRing';
 export {
@@ -92,6 +100,7 @@ export {
   GrenadeStateSchema,
   HookblastRoomState,
   HookStateSchema,
+  InputFloorStateSchema,
   PlayerStateSchema,
   Vec2State,
   matchResultFromRoomState,

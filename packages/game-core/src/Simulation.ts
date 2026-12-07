@@ -3,6 +3,7 @@ import { Arena, getArenaDefinition, type ArenaDefinition, type ArenaId } from '.
 import { DT, PHYSICS_TUNING, TUNING } from './config';
 import { Grenade, Player, type Explosion } from './entities';
 import {
+  clearHeldPlayerInput,
   createPlayerInputState,
   resolvePlayerInputs,
   type PlayerInput,
@@ -67,6 +68,14 @@ export interface RemovePlayerOptions {
   removeOwnedProjectiles?: boolean;
 }
 
+export interface AddPlayerOptions {
+  /**
+   * Input session to adopt. Reconnects pass the session the client was told to
+   * resume with; otherwise the next free session for this id is assigned.
+   */
+  inputSession?: number;
+}
+
 type SimulationInit = ArenaId | ArenaDefinition | MatchConfigInput;
 
 function isArenaDefinition(value: object): value is ArenaDefinition {
@@ -91,6 +100,13 @@ export class Simulation {
   private events: GameEvent[] = [];
   private lastStepEvents: GameEvent[] = [];
   private readonly inputStates = new Map<EntityId, PlayerInputState>();
+  /**
+   * Retired sequence high-water marks per player id. A removed player keeps its
+   * floor so re-seating the same id starts cleanly instead of accepting the
+   * retired player's leftover frames. Reconnect bumps the floor too.
+   */
+  private readonly inputSequenceFloors = new Map<EntityId, number>();
+  private nextInputSession = 1;
   mode?: GameMode<DeathmatchSnapshotV1>;
 
   constructor(init: SimulationInit = 'hookcrypt') {
@@ -119,47 +135,71 @@ export class Simulation {
     return { players: this.players };
   }
 
-  addPlayer(descriptor: PlayerDescriptor): Player;
+  addPlayer(descriptor: PlayerDescriptor, options?: AddPlayerOptions): Player;
   addPlayer(position: Vec2, name?: string, color?: number, id?: EntityId, appearance?: PlayerAppearance): Player;
   addPlayer(
     positionOrDescriptor: Vec2 | PlayerDescriptor,
-    name = 'Player',
+    nameOrOptions: string | AddPlayerOptions = 'Player',
     color = 0x6cf6ff,
     id?: EntityId,
     appearance?: PlayerAppearance,
+    extraOptions: AddPlayerOptions = {},
   ): Player {
+    const options: AddPlayerOptions = typeof nameOrOptions === 'object' ? nameOrOptions : extraOptions;
     if (isPlayerDescriptor(positionOrDescriptor)) {
       const spawnIndex = positionOrDescriptor.spawnIndex ?? this.players.length;
       const usesSpawnPoint = positionOrDescriptor.position === undefined;
       const position = positionOrDescriptor.position
         ?? this.arena.spawnPoints[spawnIndex % this.arena.spawnPoints.length];
-      const player = this.addPlayer(
+      const player = this.insertPlayer(
         position,
         positionOrDescriptor.name,
         positionOrDescriptor.color,
         positionOrDescriptor.id,
         positionOrDescriptor.appearance,
+        options,
       );
       if (usesSpawnPoint) this.spawnCursor = Math.max(this.spawnCursor, spawnIndex + 1);
       return player;
     }
 
+    return this.insertPlayer(
+      positionOrDescriptor,
+      typeof nameOrOptions === 'string' ? nameOrOptions : 'Player',
+      color,
+      id,
+      appearance,
+      options,
+    );
+  }
+
+  private insertPlayer(
+    position: Vec2,
+    name: string,
+    color: number,
+    id: EntityId | undefined,
+    appearance: PlayerAppearance | undefined,
+    options: AddPlayerOptions,
+  ): Player {
     const entityId = id ?? this.nextEntityId;
     if (this.players.some((player) => player.id === entityId)) {
       throw new Error(`Duplicate player id: ${entityId}`);
     }
     this.nextEntityId = Math.max(this.nextEntityId, entityId + 1);
-    const player = new Player(entityId, positionOrDescriptor, name, color, appearance);
+    const player = new Player(entityId, position, name, color, appearance);
     this.players.push(player);
     this.players.sort((a, b) => a.id - b.id);
-    this.inputStates.set(entityId, createPlayerInputState());
+    this.inputStates.set(entityId, this.createFreshInputState(entityId, options.inputSession));
     return player;
   }
 
   /** Add a fresh participant to a running match using normal respawn rules. */
-  addPlayerMidMatch(descriptor: PlayerDescriptor): Player {
+  addPlayerMidMatch(descriptor: PlayerDescriptor, options: AddPlayerOptions = {}): Player {
     const point = this.arena.spawnPoints[this.spawnCursor++ % this.arena.spawnPoints.length]!;
-    const player = this.addPlayer({ ...descriptor, position: point });
+    const { spawnIndex: _ignored, position: _ignoredPosition, ...rest } = descriptor;
+    void _ignored;
+    void _ignoredPosition;
+    const player = this.addPlayer({ ...rest, position: { ...point } }, options);
     player.invulnerability = TUNING.combat.spawnProtection;
     return player;
   }
@@ -169,18 +209,52 @@ export class Simulation {
    * Does not award a kill, emit death, or alter other players' scores.
    * Owned grenades remain in the world and can still damage living players;
    * kill credit is not awarded when the owner is no longer present.
+   * Their input state is dropped and its sequence becomes a permanent floor so
+   * re-seating the same id never inherits stale sequences or held buttons.
    */
   removePlayer(playerId: EntityId, options: RemovePlayerOptions = {}): boolean {
     const index = this.players.findIndex((player) => player.id === playerId);
     if (index < 0) return false;
     this.players.splice(index, 1);
-    this.inputStates.delete(playerId);
+    this.retireInputState(playerId);
     if (options.removeOwnedProjectiles) {
       for (let grenadeIndex = this.grenades.length - 1; grenadeIndex >= 0; grenadeIndex -= 1) {
         if (this.grenades[grenadeIndex]!.ownerId === playerId) this.grenades.splice(grenadeIndex, 1);
       }
     }
     return true;
+  }
+
+  /**
+   * Start a new input session for a player that is already seated (e.g. a client
+   * reconnecting after a short drop). Held controls are released and every
+   * sequence from the previous session becomes stale; in-flight frames from
+   * before the drop are then rejected on sequence and/or session.
+   */
+  reconnectPlayer(
+    playerId: EntityId,
+    options: { session?: number; sequenceFloor?: number } = {},
+  ): PlayerInputState | null {
+    if (!this.players.some((player) => player.id === playerId)) return null;
+    const floor = Math.max(
+      this.inputSequenceFloors.get(playerId) ?? 0,
+      this.inputStates.get(playerId)?.lastSequence ?? 0,
+      options.sequenceFloor ?? 0,
+    );
+    this.inputSequenceFloors.set(playerId, floor);
+    const state = this.createFreshInputState(playerId, options.session, floor);
+    this.inputStates.set(playerId, state);
+    return state;
+  }
+
+  /** Current input session for a player (0 when absent), for reconnect handoff. */
+  inputSessionFor(playerId: EntityId): number {
+    return this.inputStates.get(playerId)?.session ?? 0;
+  }
+
+  /** Live input state for a seated player, or null when absent. */
+  inputStateFor(playerId: EntityId): PlayerInputState | null {
+    return this.inputStates.get(playerId) ?? null;
   }
 
   start(mode: GameMode<DeathmatchSnapshotV1>): void {
@@ -205,7 +279,9 @@ export class Simulation {
     this.tick = targetTick;
     this.events = [];
     const orderedPlayers = this.playersById();
-    const resolved = resolvePlayerInputs(inputFrames, targetTick, orderedPlayers, this.inputStates);
+    const resolved = resolvePlayerInputs(inputFrames, targetTick, orderedPlayers, this.inputStates, {
+      sequenceFloors: this.inputSequenceFloors,
+    });
     const active: Array<{ player: Player; physicsInput: CharacterInput }> = [];
     for (const p of orderedPlayers) {
       if (!p.alive) {
@@ -267,6 +343,7 @@ export class Simulation {
       nextEventId: this.nextEventId,
       spawnCursor: this.spawnCursor,
       rngState: this.rng.getState(),
+      nextInputSession: this.nextInputSession,
       mode: this.mode?.createSnapshot() ?? {},
       players: this.playersById().map((player) => ({
         id: player.id,
@@ -287,6 +364,10 @@ export class Simulation {
         bestStreak: player.bestStreak,
         input: cloneInputState(this.inputStates.get(player.id) ?? createPlayerInputState()),
       })),
+      inputSequenceFloors: [...this.inputSequenceFloors.entries()]
+        .filter(([playerId]) => !this.players.some((player) => player.id === playerId))
+        .sort(([a], [b]) => a - b)
+        .map(([playerId, sequence]) => ({ playerId, sequence })),
       grenades: [...this.grenades]
         .sort((a, b) => a.id - b.id)
         .map((grenade) => ({
@@ -320,11 +401,13 @@ export class Simulation {
     simulation.nextEntityId = snapshot.nextEntityId;
     simulation.nextEventId = snapshot.nextEventId;
     simulation.spawnCursor = snapshot.spawnCursor;
+    simulation.nextInputSession = Math.max(1, Math.floor(snapshot.nextInputSession ?? 1));
     simulation.rng.setState(snapshot.rngState);
     simulation.players.length = 0;
     simulation.grenades.length = 0;
     simulation.explosions.length = 0;
     simulation.inputStates.clear();
+    simulation.inputSequenceFloors.clear();
 
     for (const playerSnap of snapshot.players) {
       const player = new Player(
@@ -350,6 +433,15 @@ export class Simulation {
       simulation.inputStates.set(player.id, cloneInputState(playerSnap.input));
     }
     simulation.players.sort((a, b) => a.id - b.id);
+    const floors = [...(snapshot.inputSequenceFloors ?? [])]
+      .filter((floor) => Number.isFinite(floor.playerId) && Number.isFinite(floor.sequence))
+      .sort((a, b) => a.playerId - b.playerId);
+    for (const floor of floors) {
+      simulation.inputSequenceFloors.set(floor.playerId, Math.max(0, floor.sequence));
+    }
+    for (const state of simulation.inputStates.values()) {
+      simulation.nextInputSession = Math.max(simulation.nextInputSession, state.session + 1);
+    }
 
     for (const grenadeSnap of snapshot.grenades) {
       const grenade = new Grenade(
@@ -390,12 +482,38 @@ export class Simulation {
     return [...this.players].sort((a, b) => a.id - b.id);
   }
 
+  /** Assign a session not yet seen for this id, or honor a requested handoff value. */
+  private createFreshInputState(playerId: EntityId, session?: number, lastSequence = 0): PlayerInputState {
+    const requested = session !== undefined && Number.isFinite(session) && session > 0
+      ? Math.floor(session)
+      : 0;
+    const assigned = requested || this.nextInputSession;
+    this.nextInputSession = Math.max(this.nextInputSession, assigned + 1);
+    const state = createPlayerInputState(assigned, lastSequence);
+    const floor = this.inputSequenceFloors.get(playerId) ?? 0;
+    if (floor > 0) state.lastSequence = Math.max(state.lastSequence, floor);
+    this.inputSequenceFloors.delete(playerId);
+    return state;
+  }
+
+  /** Drop live input state and remember its sequence as a floor for this id. */
+  private retireInputState(playerId: EntityId): void {
+    const state = this.inputStates.get(playerId);
+    const floor = Math.max(this.inputSequenceFloors.get(playerId) ?? 0, state?.lastSequence ?? 0);
+    if (floor > 0) this.inputSequenceFloors.set(playerId, floor);
+    this.inputStates.delete(playerId);
+  }
+
   private respawn(p: Player): void {
     const point = this.arena.spawnPoints[this.spawnCursor++ % this.arena.spawnPoints.length];
     p.physics = createCharacterState(point);
     p.health = TUNING.combat.maxHealth;
     p.alive = true;
     p.invulnerability = TUNING.combat.spawnProtection;
+    // A respawn is a fresh body: do not inherit held movement/hook from the
+    // frame during which the player died.
+    const state = this.inputStates.get(p.id);
+    if (state) clearHeldPlayerInput(state);
     this.emit({ type: 'respawn', playerId: p.id, position: { ...p.position } });
   }
 

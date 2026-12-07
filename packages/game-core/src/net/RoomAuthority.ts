@@ -3,6 +3,7 @@ import { BotController } from '../bots/BotController';
 import type { MatchResult } from '../modes/GameMode';
 import type { ArenaId } from '../Arena';
 import { DT } from '../config';
+import { clearHeldPlayerInput } from '../input';
 import type { EntityId } from '../match';
 import { Simulation, type GameEvent } from '../Simulation';
 import type { GameSnapshotV1 } from '../snapshot';
@@ -141,6 +142,7 @@ export class RoomAuthority {
       snapshot,
       eventEpoch: this.matchEpoch,
       lastEventId: Math.max(0, snapshot.nextEventId - 1),
+      inputSessions: Object.fromEntries(snapshot.players.map((player) => [String(player.id), player.input.session])),
     };
   }
 
@@ -238,14 +240,16 @@ export class RoomAuthority {
     }
     if (bot) {
       this.lobbyPlayers.delete(bot.id);
-      this.inputs.delete(bot.id);
-      this.lastAckTick.delete(bot.id);
+      this.forgetPlayerInputs(bot.id);
       this.bots.delete(bot.id);
       this.simulation.removePlayer(bot.id, { removeOwnedProjectiles: true });
     }
 
     const player = this.createHuman(rawName, rawAppearance);
     this.lobbyPlayers.set(player.id, player);
+    // A mid-match seat always starts from a clean input slate. Even if the
+    // simulation happens to reuse an id, no held button or sequence leaks in.
+    this.forgetPlayerInputs(player.id);
     this.simulation.addPlayerMidMatch({
       id: player.id,
       name: player.name,
@@ -306,8 +310,7 @@ export class RoomAuthority {
     for (const player of this.players) {
       if (!player.isBot) continue;
       this.lobbyPlayers.delete(player.id);
-      this.inputs.delete(player.id);
-      this.lastAckTick.delete(player.id);
+      this.forgetPlayerInputs(player.id);
       this.bots.delete(player.id);
       this.simulation?.removePlayer(player.id);
       removed += 1;
@@ -350,6 +353,7 @@ export class RoomAuthority {
       eventEpoch: this.matchEpoch,
       serverNowMs: now,
       tickOriginMs: this.phase === 'countdown' ? this.countdownEndsAt : this.tickOriginMs,
+      inputSession: snapshot.players.find((candidate) => candidate.id === player.id)?.input.session,
     });
   }
 
@@ -411,6 +415,7 @@ export class RoomAuthority {
         eventEpoch: this.matchEpoch,
         serverNowMs: now,
         tickOriginMs: this.tickOriginMs,
+        inputSession: snapshot.players.find((candidate) => candidate.id === player.id)?.input.session,
       });
     }
     return { ok: true };
@@ -432,10 +437,15 @@ export class RoomAuthority {
     }
 
     const currentTick = this.simulation?.currentTick ?? 0;
+    // Tag every accepted frame with the player's current session. Frames from a
+    // superseded session (before a reconnect/reseat) are dropped here so they
+    // cannot be replayed into the new stream.
+    const activeSession = this.simulation?.inputSessionFor(playerId) ?? 0;
     let newestIntended = 0;
     let newestOriginalIntended = 0;
     const lateFrames: TickInputFrame[] = [];
     for (const frame of frames) {
+      if (frame.session !== undefined && Number.isFinite(frame.session) && frame.session !== activeSession) continue;
       const intended = Math.floor(frame.intendedTick);
       if (!Number.isFinite(intended)) continue;
       newestOriginalIntended = Math.max(newestOriginalIntended, intended);
@@ -443,13 +453,13 @@ export class RoomAuthority {
         lateFrames.push(frame);
         continue;
       }
-      ring.push(intended, frame.sequence, frame.input);
+      ring.push(intended, frame.sequence, frame.input, activeSession);
       newestIntended = Math.max(newestIntended, intended);
     }
 
     let nextLateTick = currentTick + 1;
     for (const frame of compactLateFrames(lateFrames)) {
-      ring.push(nextLateTick, frame.sequence, frame.input);
+      ring.push(nextLateTick, frame.sequence, frame.input, activeSession);
       newestIntended = Math.max(newestIntended, nextLateTick);
       nextLateTick += 1;
     }
@@ -467,12 +477,47 @@ export class RoomAuthority {
     void newestIntended;
   }
 
+  private forgetPlayerInputs(playerId: EntityId): void {
+    const ring = this.inputs.get(playerId);
+    ring?.clear();
+    this.inputs.delete(playerId);
+    this.lastAckTick.delete(playerId);
+  }
+
+  /**
+   * Release every held control for a player without touching its sequence or
+   * session. Used on a transport drop so the character stops moving and the
+   * hook detaches while the seat waits for reconnection.
+   */
+  releasePlayerInput(playerId: EntityId): void {
+    const state = this.simulation?.inputStateFor(playerId);
+    if (state) clearHeldPlayerInput(state);
+    this.inputs.get(playerId)?.clear();
+  }
+
+  /**
+   * Resume input for a player whose seat was kept across a short drop.
+   * The old input stream (and every unprocessed frame in it) is discarded and
+   * the simulation starts a fresh input session, so late frames from before the
+   * drop can no longer overwrite the reconnected stream.
+   */
+  reconnect(playerId: EntityId): { accepted: boolean; session: number } {
+    if (!this.lobbyPlayers.has(playerId)) return { accepted: false, session: 0 };
+    this.forgetPlayerInputs(playerId);
+    if (this.phase !== 'playing' && this.phase !== 'countdown') {
+      return { accepted: true, session: 0 };
+    }
+    const snapshot = this.simulation?.createSnapshot();
+    const local = snapshot?.players.find((player) => player.id === playerId);
+    const state = this.simulation?.reconnectPlayer(playerId, { sequenceFloor: local?.input.lastSequence ?? 0 });
+    return { accepted: state !== null && state !== undefined, session: state?.session ?? 0 };
+  }
+
   disconnect(playerId: EntityId): { endedMatch: boolean } {
     if (!this.lobbyPlayers.has(playerId)) return { endedMatch: false };
 
     this.lobbyPlayers.delete(playerId);
-    this.inputs.delete(playerId);
-    this.lastAckTick.delete(playerId);
+    this.forgetPlayerInputs(playerId);
     this.bots.delete(playerId);
 
     if (this.hostId === playerId) {
@@ -638,10 +683,12 @@ export class RoomAuthority {
       const ring = this.inputs.get(player.id);
       const buffered = ring?.getForTick(targetTick);
       if (!buffered) continue;
+      const session = buffered.session || simulation.inputSessionFor(player.id);
       frames.push({
         playerId: player.id,
         sequence: buffered.sequence,
         targetTick,
+        ...(session > 0 ? { session } : {}),
         input: buffered.input,
       });
     }
