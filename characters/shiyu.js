@@ -11,9 +11,14 @@ registerSkill('petEvolve', {
     // —— 召唤是自动的（不占技能键）：宠物不在场就自动重召 ——
     f.sk.t-=dt;
     const alive = f.sk.pet && f.sk.pet.alive();
+    // 若当前这只已永久退场，清引用以便重召
+    if(f.sk.pet && f.sk.pet.isGone) f.sk.pet=null;
     if(!alive && f.sk.t<=0){
+      // 旧宠物"死亡即换代"：旧个体永久退场，避免回溯历史里同时冒出两只契约兽。
+      // （本帧重生之前若发生回溯，旧个体仍会被拉回，符合"召唤物与本体一视同仁"。）
+      if(f.sk.pet) retireSummon(f.sk.pet);
       const p=new Fighter(PET, f.team, f.x+30, f.y+20);
-      p.isSummon=true;                      // 不计入胜负判定
+      registerSummon(p, f, 'permanent');    // 身份=不计入存活；出生时刻+主人登记（回溯用）
       f.sk.pet=p; fighters.push(p);
       f.sk.bornAt=battleT; f.sk.t=s.respawnCD;
     }

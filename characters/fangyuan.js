@@ -1,33 +1,39 @@
 // characters/fangyuan.js —— 古月方源《蛊真人》春秋蝉
 // 设计要点：全场时光倒流，但方源的成长按「真实流逝时间」计算，永不被自己的技能回溯。
-// 执行一次全场回溯：把所有单位（含已阵亡者）拉回 n 秒前。成功返回 true
+// 执行一次全场回溯：把所有单位（含已阵亡者）拉回 n 秒前。
+// 召唤物与本体一视同仁地恢复位置/血量/护盾（及剩余寿命），但 isSummon 身份标记不动；
+// 已永久退场（寿命到期/被取代）的召唤物不在回溯之列 —— 见 engine 的 applyRewindSnapshot。
+// 返回 {ok, bodyBack}；bodyBack=true 表示回溯后场上重新有了可计入存活的本体。
 function cicadaRewind(f, s){
-  if((f.sk.uses||0) >= s.depths.length) return false;      // 五次用尽，永久失效
-  const back = s.depths[f.sk.uses];
+  const uses = f.sk.uses || 0;                            // 未施放就阵亡时 uses 尚未初始化
+  if(uses >= s.depths.length) return null;                // 五次用尽，永久失效
+  const back = s.depths[uses];
   let snap=null;
   for(const h of (f.sk.hist||[])){ if(battleT - h.t >= back){ snap=h; } else break; }
-  if(!snap) return false;                                   // 历史不够深，放不出来
+  if(!snap) return null;                                   // 历史不够深，放不出来
+  let bodyBack=false;
   for(const r of snap.list){
     if(!fighters.includes(r.u)) continue;                   // 期间新生成的单位不回溯
-    r.u.x=r.x; r.u.y=r.y; r.u.shield=r.shield;
-    r.u.hp=Math.min(r.u.maxHp, r.hp);                       // 死者也会被拉回来 → 复活
+    if(applyRewindSnapshot(r.u, r, snap.t)) bodyBack=true;  // 本体回来才算"救回"
   }
-  f.sk.uses++; f.sk.flash=0.5; f.sk.t=s.cd;
+  f.sk.uses = uses + 1; f.sk.flash=0.5; f.sk.t=s.cd;       // 显式赋值：uses 未初始化时 ++ 会得 NaN
   f.sk.hist=[];                                             // 回溯后历史作废，重新积累
-  return true;
+  return {ok:true, bodyBack:bodyBack};
 }
 registerSkill('chronoCicada', {
   ai:'kite', beamColor:'170,255,190',
-  // 团灭挽救：己方全灭时，即使方源自己已阵亡也能发动（不吃冷却，但消耗次数且需要足够历史）
-  onWipe(f, s){ return cicadaRewind(f, s); },
+  // 团灭挽救：己方全灭时，即使方源自己已阵亡也能发动（不吃冷却，但消耗次数且需要足够历史）。
+  // 只有回溯后该方重新出现"本体"才算救回；若只复活了召唤物，仍然判负。
+  onWipe(f, s){ const r=cicadaRewind(f, s); return !!(r && r.bodyBack); },
   init:(s)=>s.cd,
   cd:(f,s)=>({t:f.sk.t, total:s.cd}),
-  // ---------- 2) 持续记录全场快照（位置/血量/护盾）----------
+  // ---------- 2) 持续记录全场快照（位置/血量/护盾/召唤物剩余寿命）----------
   // 放在 tickAlways 而不是 tick：他阵亡后也必须继续记录。否则快照停在他咽气那一刻，
   // 之后 onWipe 发动时会一路退回那个时间点（实测退了 8~12 秒，而规格只有 1~5 秒）。
   tickAlways(f, dt, s){
     if(!f.sk.hist) f.sk.hist=[];
-    f.sk.hist.push({ t:battleT, list:fighters.map(u=>({u, x:u.x, y:u.y, hp:u.hp, shield:u.shield})) });
+    f.sk.hist.push({ t:battleT, list:fighters.map(u=>({u, x:u.x, y:u.y, hp:u.hp, shield:u.shield,
+      summonLife:u.summonLife})) });
     const maxBack = s.depths[0];
     while(f.sk.hist.length && battleT - f.sk.hist[0].t > maxBack + 0.5) f.sk.hist.shift();
   },
@@ -64,7 +70,8 @@ registerSkill('chronoCicada', {
     f.sk.t-=dt;
     if(f.sk.uses===undefined) f.sk.uses=0;
     if(f.sk.t<=0 && f.sk.uses < s.depths.length && okCast(f)){
-      if(cicadaRewind(f, s) && f.player) f.castQueued=false;
+      const r=cicadaRewind(f, s);
+      if(r && r.ok && f.player) f.castQueued=false;
     }
   },
   draw(f, ctx, s){

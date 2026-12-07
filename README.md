@@ -149,6 +149,7 @@ js/emblems.js       ← 角色图腾（纯 Canvas 矢量，零素材）
 mechanics/*.js      ← 可插拔机制（如 mitosis 细胞分裂），用引擎钩子实现，不改引擎
 characters/*.js     ← 一个角色一个文件（数据 + 英文翻译 + 自己的技能实现）
 maps/*.js           ← 一张地图一个文件 × 8
+tools/selftest.js   ← 本地验证样例：node tools/selftest.js（读真实引擎做断言，不被 index.html 加载）
 
 cover.html          ← 工具：生成 itch.io 封面图（不是游戏的一部分）
 logo.html           ← 工具：生成 logo / 字标 / favicon
@@ -205,6 +206,25 @@ registerMap({ id:'x', name:'名字', nameEn:'Name', w:400, h:600,
 - No dependencies, no build step.
 - Circle-circle collision (no physics engine needed — balls are circles).
 - Deterministic-enough simulation; the headless test loop reuses the exact game update code, so the balance lab matches real play.
+
+### ✅ 回溯 × 召唤物 · 本地验证样例 / Local verification sample
+
+V2.1 修复了「春秋蝉全场回溯」与召唤物（时宇的契约兽、秦牧的牧灵）互相打架的问题：
+回溯现在对召唤物与本体**一视同仁**地恢复位置、血量、护盾与剩余寿命，但**身份标记不变**
+（召唤物仍不计入存活判定、仍随主人存活时间进化）。若回溯后某方只剩被复活的召唤物，
+仍判该方失败；已寿终/被换代退场的召唤物不会被凭空复活。
+
+零依赖、无需浏览器，在仓库根目录直接跑真实游戏代码做断言：
+
+```bash
+node tools/selftest.js
+```
+
+> 若终端里 `node` 不在 PATH，可用绝对路径，如 `"C:\Program Files\nodejs\node.exe" tools/selftest.js`。
+> 该脚本用最小 DOM 桩加载真实的 `js/engine.js` + `manifest.js` 里全部角色/地图，
+> 断言组 A–H 分别覆盖：回溯恢复对等、身份标记恒定、只剩召唤物仍判负、本体救回则续战、
+> 退场召唤物不复活、出生前不回溯、方源成长不倒流、以及普通对局/锦标赛与测试台三条路径判定一致。
+> 只读不写，不会被 `index.html` 加载，纯本地验证用。
 
 ---
 

@@ -16,7 +16,9 @@ registerSkill('summon', {
         const m=new Fighter(MINION, f.team,
           Math.max(20,Math.min(W-20,f.x+(Math.random()*50-25))),
           Math.max(20,Math.min(H-20,f.y+(Math.random()*50-25))));
-        m.isSummon=true; m.summonLife=s.life; fighters.push(m);
+        m.summonLife=s.life;
+        registerSummon(m, f, 'temporary');   // 身份=不计入存活；出生时刻+主人登记（回溯用）
+        fighters.push(m);
       }
       f.sk.t=s.cd;
     }

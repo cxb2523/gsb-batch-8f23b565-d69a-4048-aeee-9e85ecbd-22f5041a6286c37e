@@ -410,6 +410,11 @@ class Fighter{
       def.state? def.state(st) : {});   // 占卜计时
     this.color = team==='L'? '#4ea1ff' : '#ff5a6a';
     this.player = false; this.pnum = 0; this.castQueued = false;   // 玩家操控 / 玩家编号 / 施法请求
+    // 召唤物身份标记：召唤类角色（时宇/秦牧）在生成单位时置 isSummon=true。
+    // isSummon 不计入存活判定(teamAlive)；summonOf 指向主人，供回溯后重建引用；
+    // summonLife 是剩余寿命——回溯恢复战斗状态时必须一并倒流，否则"复活"的召唤物会立刻到寿。
+    this.isSummon = false; this.summonOf = null; this.summonLife = undefined; this.summonKind = null;
+    this.isGone = false;   // 永久退场（如被新召唤物取代）：回溯历史里也不得被凭空复活
     // 机制插件：角色声明 mechanic:'名字' 即挂上（见 mechanics/*.js 与 registerMechanic）
     this.mechDef = c.mechanic ? (MECH[c.mechanic]||null) : null;
     this.mechP   = c.mechParams || {};
@@ -471,11 +476,14 @@ function runHeadlessMatch(idL, idR, ts){
   let winner='draw';
   for(let s=0;s<maxSteps;s++){
     update(0.016);
-    const l=teamAlive('L'), r=teamAlive('R');
+    // 与正式结算走同一套存活判定+团灭挽救逻辑（见 settleSurvival），
+    // 否则测试台会把"应被春秋蝉救回"的对局直接判成失败。
+    const st=settleSurvival(battleT>=MATCH_MAX);
+    const l=st.lAlive, r=st.rAlive;
     if(!l||!r){ winner=(l&&!r)?idL : (r&&!l)?idR : 'draw'; break; }
   }
   if(winner==='draw'){                     // 超时：按剩余血量%(含盾)判
-    const frac=team=>{ let x=0,n=0; for(const f of fighters) if(f.team===team&&f.alive()){
+    const frac=team=>{ let x=0,n=0; for(const f of fighters) if(f.team===team&&f.alive()&&!f.isSummon){
       x+=(f.hp+f.shield)/(f.maxHp+f.maxShield); n++; } return n? x/n : 0; };
     const fl=frac('L'), fr=frac('R');
     winner = Math.abs(fl-fr)<0.02 ? 'draw' : (fl>fr? idL : idR);
@@ -596,8 +604,8 @@ function update(dt){
     // 叶凡·越战越强：伤害随时间成长（同时提升撞击）
     if(f.c.growth){ const g=1+Math.min(f.c.growth.max, battleT*f.c.growth.rate);
       f.dmgMult=g; f.contact=f.baseContact*g; }
-    // 召唤物寿命
-    if(f.summonLife!==undefined){ f.summonLife-=dt; if(f.summonLife<=0) f.hp=0; }
+    // 召唤物寿命 —— 与回溯/团灭挽救共用同一套"真实退场"规则
+    expireSummon(f, dt);
   }
   for(const b of bolts){ b.t-=dt; } bolts=bolts.filter(b=>b.t>0);
   // --- 移动 + 墙壁反弹（恒速手感）+ 轻度索敌 ---
@@ -825,30 +833,82 @@ function teamLabel(side){        // 队伍描述："纪宁×2+萧炎"
   const cnt={}; teams[side].forEach(id=>cnt[id]=(cnt[id]||0)+1);
   return Object.entries(cnt).map(([id,n])=> nm(id)+(n>1?'×'+n:'')).join('+') || L('空','empty');
 }
+/* ---------- 召唤物生命周期与回溯 ----------
+   身份标记 isSummon = 不计入存活判定；它不因回溯、复活、团灭挽救而改变。
+   区分两种"消失"：
+     · 被打死(hp<=0)        → 与本体一样，可被回溯拉回
+     · 寿命到期 / 被主人换代 → isGone=true，永久退场，回溯历史里也不得凭空复活
+   这样"复活"与"存活判定"不再打架：召唤物能回场作战，但只有本体能撑住一条战线。 */
+function expireSummon(f, dt){
+  if(f.summonLife===undefined) return;
+  if(f.isGone) return;                    // 已永久退场：不再计时/重复处理
+  f.summonLife-=dt;
+  if(f.summonLife<=0){ f.summonLife=0; f.hp=0; retireSummon(f); }
+}
+// 永久退场：之后任何回溯都不会把它复活（寿命到期的临时随从、被新宠物取代的旧宠物）
+function retireSummon(f){
+  if(!f) return;
+  f.isGone=true; f.hp=0; f.summonLife=0;
+  if(f.isSummon && f.summonOf && !f.summonOf.isGone){
+    const o=f.summonOf;
+    if(o.sk && Array.isArray(o.sk.summons)) o.sk.summons = o.sk.summons.filter(u=>u!==f);
+  }
+}
+// 召唤类角色生成单位后调用：登记身份（不计入存活判定）+ 记录出生时刻（回溯不倒流到出生前）
+function registerSummon(u, owner, kind){
+  u.isSummon=true; u.summonOf=owner||null; u.summonKind=kind||'temporary';
+  u.spawnT=battleT;
+  if(owner){
+    owner.sk.summons = owner.sk.summons || [];
+    if(owner.sk.summons.indexOf(u)<0) owner.sk.summons.push(u);
+  }
+  return u;
+}
+// 把单个单位恢复到某条快照；返回 true = 回溯后它是"可计入存活"的本体。
+// 召唤物不因复活而获得存活身份（身份标记恒定），但位置/血量/护盾/剩余寿命一视同仁地倒流。
+function applyRewindSnapshot(u, snap, backT){
+  if(!u || !fighters.includes(u) || u.isGone) return false;         // 已永久退场 → 不复活
+  if(u.spawnT!==undefined && u.spawnT > backT) return false;         // 快照时还没出生 → 不回溯
+  u.x=snap.x; u.y=snap.y; u.shield=snap.shield;
+  u.hp=Math.min(u.maxHp, snap.hp);
+  if(u.summonLife!==undefined && snap.summonLife!==undefined) u.summonLife=snap.summonLife;
+  return u.alive() && !u.isSummon;
+}
 // 召唤物不计入存活判定（否则一方靠随从"不死"）
 function teamAlive(team){ return fighters.some(f=>f.team===team && f.alive() && !f.isSummon); }
+// 团灭挽救：在判负前，给该方所有非召唤单位一次逆转机会（如春秋蝉）。
+// 返回 true 仅当回溯后该方重新拥有了"可计入存活"的本体；只救回召唤物不算救回。
+function tryWipeRescue(side){
+  for(const f of fighters){
+    if(f.team!==side || f.isSummon || f.isGone) continue;   // 已阵亡的本体自己也能被时间拉回
+    const d=SKILLS[f.c.skill.type];
+    if(d && d.onWipe && d.onWipe(f, f.c.skill)) return true;
+  }
+  return false;
+}
+// 判负前统一处理团灭挽救，并重新统计存活。普通对局/锦标赛(checkEnd)与
+// 强度测试台(runHeadlessMatch)共用此函数，保证三条路径行为一致。
+function settleSurvival(timeout){
+  let lAlive=teamAlive('L'), rAlive=teamAlive('R');
+  if(!timeout && (!lAlive || !rAlive)){
+    let rescued=false;
+    if(!lAlive) rescued = tryWipeRescue('L') || rescued;
+    if(!rAlive) rescued = tryWipeRescue('R') || rescued;
+    if(rescued){ lAlive=teamAlive('L'); rAlive=teamAlive('R'); }
+  }
+  return {lAlive, rAlive};
+}
 function checkEnd(){
-  const lAlive=teamAlive('L');
-  const rAlive=teamAlive('R');
+  const st=settleSurvival(battleT>=MATCH_MAX);
+  const lAlive=st.lAlive, rAlive=st.rAlive;
   const timeout = battleT>=MATCH_MAX;
   if(lAlive&&rAlive&&!timeout) return;
-  // 团灭挽救：某些技能（如春秋蝉）能在判负前逆转时间，把死者拉回来
-  if(!timeout){
-    for(const side of ['L','R']){
-      if(side==='L'? lAlive : rAlive) continue;       // 这一方没被团灭
-      for(const f of fighters){
-        if(f.team!==side || f.isSummon) continue;     // 含已阵亡者：他自己也能被时间拉回
-        const d=SKILLS[f.c.skill.type];
-        if(d && d.onWipe && d.onWipe(f, f.c.skill)) return;   // 挽回成功，比赛继续
-      }
-    }
-  }
   running=false; lastWinSide=null;
   const nmL=L('左方 ','Left ')+teamLabel('L'), nmR=L('右方 ','Right ')+teamLabel('R');
   const TO=L('时间到 · ','Time · '), LEAD=L(' 血量领先',' leads on HP');
   let winner, wIds, lIds;
-  if(lAlive&&rAlive){                    // 超时：比剩余血量%（含护盾）
-    const frac=team=>{ let s=0,n=0; for(const f of fighters) if(f.team===team&&f.alive()){
+  if(lAlive&&rAlive){                    // 超时：比剩余血量%（含护盾，召唤物不计）
+    const frac=team=>{ let s=0,n=0; for(const f of fighters) if(f.team===team&&f.alive()&&!f.isSummon){
       s+=(f.hp+f.shield)/(f.maxHp+f.maxShield); n++; } return n? s/n : 0; };
     const fl=frac('L'), fr=frac('R');
     if(Math.abs(fl-fr)<0.02){ winner=TO+L('平局','Draw'); wIds=[]; lIds=[...teams.L,...teams.R]; }
