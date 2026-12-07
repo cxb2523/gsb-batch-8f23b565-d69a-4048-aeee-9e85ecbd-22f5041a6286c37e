@@ -1,5 +1,10 @@
 import { h, icon, button, menuBar, statusBar, field } from "../ui/index.js";
 import {
+  MINESWEEPER_LEVELS,
+  MinesweeperSession,
+  DEFAULT_MINESWEEPER_LEVEL,
+} from "./minesweeper.js";
+import {
   MinesweeperEngine,
   SolitaireEngine,
   HeartsEngine,
@@ -66,14 +71,12 @@ function gamesExplorer(d) {
 }
 
 function minesweeper(d) {
-  const levels = {
-    Beginner: [9, 9, 10],
-    Intermediate: [16, 16, 40],
-    Expert: [30, 16, 99],
-  };
-  let difficulty = d.settings.get("mineDifficulty", "Beginner"),
-    engine = new MinesweeperEngine(...(levels[difficulty] || levels.Beginner)),
-    finished = false;
+  const levels = MINESWEEPER_LEVELS,
+    session = new MinesweeperSession({
+      settings: d.settings,
+      difficulty: d.settings.get("mineDifficulty", DEFAULT_MINESWEEPER_LEVEL),
+      createEngine: (level) => new MinesweeperEngine(...levels[level]),
+    });
   const win = d.wm.create({
       title: "Minesweeper",
       icon: "games",
@@ -106,28 +109,39 @@ function minesweeper(d) {
       cell = mobile ? 26 : 30;
     win.rect.width = Math.min(
       innerWidth,
-      Math.max(340, engine.width * cell + 55),
+      Math.max(340, session.engine.width * cell + 55),
     );
-    win.rect.height = Math.min(innerHeight - 34, engine.height * cell + 146);
+    win.rect.height = Math.min(
+      innerHeight - 34,
+      session.engine.height * cell + 146,
+    );
     d.wm.clamp(win);
     d.wm.applyRect(win);
   };
+  const paintClock = () =>
+    (time.textContent = String(session.engine.seconds).padStart(3, "0"));
   const fresh = (level) => {
-    if (level) {
-      difficulty = level;
-      d.settings.set("mineDifficulty", level);
-    }
-    engine = new MinesweeperEngine(...levels[difficulty]);
-    finished = false;
+    session.start(level);
+    if (level) d.settings.set("mineDifficulty", session.difficulty);
     fit();
     render();
   };
+  /** Run a board action only if it still belongs to the round being played.
+   * A click or long-press queued before a difficulty switch / F2 resolves
+   * against the engine it was bound to and is ignored once that round is
+   * no longer current, so it cannot touch the new board or its statistics. */
+  const act = (engine, action) => {
+    if (engine !== session.engine) return;
+    action();
+    render();
+  };
   const render = () => {
+    const engine = session.engine;
     mines.textContent = String(engine.mineCount - engine.flags).padStart(
       3,
       "0",
     );
-    time.textContent = String(engine.seconds).padStart(3, "0");
+    paintClock();
     reset.textContent =
       engine.status === "lost" ? "☹" : engine.status === "won" ? "☻" : "☺";
     board.style.gridTemplateColumns = `repeat(${engine.width},1fr)`;
@@ -146,10 +160,7 @@ function minesweeper(d) {
                 : "";
       const el = button(
         text,
-        () => {
-          engine.reveal(i);
-          render();
-        },
+        () => act(engine, () => session.reveal(i, engine)),
         `mine-cell ${visible ? "revealed n" + c.count : ""} ${i === engine.exploded ? "exploded" : ""}`,
         {
           role: "gridcell",
@@ -158,28 +169,26 @@ function minesweeper(d) {
       );
       el.oncontextmenu = (e) => {
         e.preventDefault();
-        engine.flag(i);
-        render();
+        act(engine, () => session.flag(i, engine));
       };
       el.ondblclick = (e) => {
         e.preventDefault();
-        engine.chord(i);
-        render();
+        act(engine, () => session.chord(i, engine));
       };
       let longPress;
       el.onpointerdown = (e) => {
         if (e.pointerType === "touch")
-          longPress = setTimeout(() => {
-            engine.flag(i);
-            render();
-          }, 450);
+          longPress = setTimeout(
+            () => act(engine, () => session.flag(i, engine)),
+            450,
+          );
       };
       el.onpointerup = () => clearTimeout(longPress);
       el.onpointercancel = () => clearTimeout(longPress);
       board.append(el);
     });
     footer.replaceChildren(
-      h("span", {}, difficulty),
+      h("span", {}, session.difficulty),
       h(
         "span",
         {},
@@ -190,19 +199,6 @@ function minesweeper(d) {
             : `${engine.mineCount} mines`,
       ),
     );
-    if (!finished && ["won", "lost"].includes(engine.status)) {
-      finished = true;
-      const stats = d.settings.get("mineStats", {}),
-        s = stats[difficulty] || { played: 0, won: 0, best: null };
-      s.played++;
-      if (engine.status === "won") {
-        s.won++;
-        s.best =
-          s.best == null ? engine.seconds : Math.min(s.best, engine.seconds);
-      }
-      stats[difficulty] = s;
-      d.settings.set("mineStats", stats);
-    }
   };
   win.body.append(
     menuBar([
@@ -213,21 +209,17 @@ function minesweeper(d) {
           null,
           ...Object.keys(levels).map((level) => ({
             label: level,
-            checked: difficulty === level,
+            checked: session.difficulty === level,
             action: () => fresh(level),
           })),
           null,
           {
             label: "Statistics",
             action: () => {
-              const s = d.settings.get("mineStats", {})[difficulty] || {
-                played: 0,
-                won: 0,
-                best: null,
-              };
+              const s = session.stats();
               d.dialog.message(
                 "Minesweeper Statistics",
-                `${difficulty}\nGames played: ${s.played}\nGames won: ${s.won}\nBest time: ${s.best == null ? "—" : s.best + " seconds"}`,
+                `${session.difficulty}\nGames played: ${s.played}\nGames won: ${s.won}\nBest time: ${s.best == null ? "—" : s.best + " seconds"}`,
               );
             },
           },
@@ -250,10 +242,10 @@ function minesweeper(d) {
     ]),
     stage,
   );
-  const timer = setInterval(
-    () => (time.textContent = String(engine.seconds).padStart(3, "0")),
-    1000,
-  );
+  /** The clock is derived from the active engine each tick. The engine stamps
+   * its end time on the first won/lost transition, so `seconds` freezes there
+   * and the display stops growing until a new round resets it to 0. */
+  const timer = setInterval(paintClock, 1000);
   win.onCleanup(() => clearInterval(timer));
   win.el.onkeydown = (e) => {
     if (e.key === "F2") {

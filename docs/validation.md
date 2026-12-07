@@ -2,7 +2,7 @@
 
 ## Automated checks
 
-The final combined test run passed **30/30 tests**, including all 43 application launches. JavaScript syntax and module-resolution checks passed across the 14 authored modules. The production and standalone builds completed successfully.
+The final combined test run passed **36/36 tests**, including all 43 application launches. JavaScript syntax and module-resolution checks passed across the 15 authored modules. The production and standalone builds completed successfully.
 
 The final verification runs use these commands from the project root:
 
@@ -12,9 +12,9 @@ The final verification runs use these commands from the project root:
 - `pnpm build`: production Vinext/Cloudflare build.
 - `pnpm build:standalone`: framework-independent ESM/HTML asset build.
 
-The pure suite contains 23 checks. It covers Windows path resolution, stable file identity, search boundaries, transaction rollback, same-folder cut behavior, duplicate nested clipboard selection, recycle collisions, Unicode/binary backups, settings failure, calculator operations, RTF, command quoting, connected flood fill, deterministic filter arithmetic, stable ICS identity, Minesweeper counts, card conservation, Hearts scoring, chess move generation/undo/repetition/checkmate, and Mahjong generation/failure rollback.
+The pure suite contains 28 checks. It covers Windows path resolution, stable file identity, search boundaries, transaction rollback, same-folder cut behavior, duplicate nested clipboard selection, recycle collisions, Unicode/binary backups, settings failure, calculator operations, RTF, command quoting, connected flood fill, deterministic filter arithmetic, stable ICS identity, Minesweeper counts, round settlement after difficulty changes, clock freeze on round end, per-difficulty statistics isolation, card conservation, Hearts scoring, chess move generation/undo/repetition/checkmate, and Mahjong generation/failure rollback.
 
-The DOM suite contains seven integration checks, including a loop through all 43 registered applications. It verifies launch/content/close, modal ownership and cancellation, Notepad and WordPad edits during pending flush, Start and Task Manager shortcuts, session launch suppression, normalized overwrite confirmation, and a due scheduled task.
+The DOM suite contains eight integration checks, including a loop through all 43 registered applications. It verifies launch/content/close, modal ownership and cancellation, Notepad and WordPad edits during pending flush, Start and Task Manager shortcuts, session launch suppression, normalized overwrite confirmation, a due scheduled task, and Minesweeper difficulty switching with stale-callback rejection and isolated statistics.
 
 ## Additional bounded review
 

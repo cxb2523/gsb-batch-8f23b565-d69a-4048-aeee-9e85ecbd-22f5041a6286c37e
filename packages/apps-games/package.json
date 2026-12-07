@@ -6,6 +6,7 @@
   "exports": {
     ".": "./index.js",
     "./engines": "./engines.js",
+    "./minesweeper": "./minesweeper.js",
     "./chess-worker": "./chess-worker.js"
   },
   "sideEffects": false,

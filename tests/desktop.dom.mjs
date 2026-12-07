@@ -275,6 +275,53 @@ test("Save dialogs confirm the normalized destination before overwriting", async
   await owner.forceClose();
 });
 
+test("Minesweeper settles stale rounds and isolates difficulty statistics", async () => {
+  const empty = {
+    Beginner: { played: 0, won: 0, best: null },
+    Intermediate: { played: 0, won: 0, best: null },
+    Expert: { played: 0, won: 0, best: null },
+  };
+  desktop.settings.set("mineStats", structuredClone(empty));
+  desktop.settings.set("mineDifficulty", "Beginner");
+  const win = await desktop.open("minesweeper"),
+    footer = () => win.body.querySelector(".game-footer").textContent,
+    clock = () => win.body.querySelectorAll(".mine-counter")[1];
+  for (const cell of [...win.body.querySelectorAll(".mine-cell")]) {
+    cell.click();
+    if (/You won!|Game over/.test(footer())) break;
+  }
+  assert.match(footer(), /Game over/);
+  assert.equal(desktop.settings.get("mineStats").Beginner.played, 1);
+  const time = clock().textContent;
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  assert.equal(clock().textContent, time, "clock stops after the round ends");
+  const settled = structuredClone(desktop.settings.get("mineStats"));
+  assert.deepEqual(settled.Intermediate, {
+    played: 0,
+    won: 0,
+    best: null,
+  });
+  const staleCell = win.body.querySelector(".mine-cell");
+  // Switching difficulty must fully retire the old round; no extra counts.
+  clickText(win.body, "Game");
+  clickText(document.querySelector(".vista-desktop"), "Intermediate");
+  assert.match(footer(), /Intermediate/);
+  assert.equal(clock().textContent, "000", "new round restarts the clock");
+  assert.deepEqual(desktop.settings.get("mineStats"), settled);
+  // A callback captured from the retired board cannot touch the new round.
+  staleCell.click();
+  assert.match(footer(), /Intermediate/);
+  assert.equal(desktop.settings.get("mineStats").Beginner.played, 1);
+  // Cycling difficulties with no completed round never counts anything.
+  clickText(win.body, "Game");
+  clickText(document.querySelector(".vista-desktop"), "Expert");
+  clickText(win.body, "Game");
+  clickText(document.querySelector(".vista-desktop"), "Beginner");
+  assert.deepEqual(desktop.settings.get("mineStats"), settled);
+  desktop.settings.set("mineStats", {});
+  await win.forceClose();
+});
+
 test("WordPad preserves new edits made while a save flush is pending", async () => {
   const win = await desktop.open("wordpad", {
       path: "C:/Users/User/Documents/Getting started.html",
