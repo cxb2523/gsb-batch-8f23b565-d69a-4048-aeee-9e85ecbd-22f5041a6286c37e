@@ -11,6 +11,7 @@ import updateInterface from '../../state/updateInterface';
 import { calculateDestination } from './worldUtils';
 import { getXWrapAround } from './sharedUtils';
 import { getCaptain } from '../../state/selectors';
+import { getSeaArea } from './windCurrent';
 
 const createWorldPlayer = (
   startPosition: Position,
@@ -31,11 +32,17 @@ const createWorldPlayer = (
     direction: 0,
     speed: 0,
   };
+  let lastCurrent: Velocity = {
+    direction: 0,
+    speed: 0,
+  };
+  let lastSeaArea = getSeaArea(startPosition);
 
   updateInterface.playerFleetDirection(directionMap[heading]);
 
-  const windUnchanged = (wind: Velocity) =>
-    wind.direction === lastWind.direction && wind.speed === lastWind.speed;
+  const velocityUnchanged = (velocity: Velocity, lastVelocity: Velocity) =>
+    velocity.direction === lastVelocity.direction &&
+    velocity.speed === lastVelocity.speed;
 
   const animate = () => {
     frameAlternate = frameAlternate === 0 ? 1 : 0;
@@ -117,19 +124,45 @@ const createWorldPlayer = (
       updateInterface.playerFleetDirection(directionMap[heading]);
     },
     heading: () => heading,
+    /*
+      Crossing into another sea area swaps the wind and current data in state.
+      The cached wind/current below could otherwise be identical to the old
+      area’s values, so the area itself must be part of the change detection.
+    */
+    onSeaAreaChange: () => {
+      const seaArea = getSeaArea(position);
+
+      if (seaArea === lastSeaArea) {
+        return false;
+      }
+
+      lastSeaArea = seaArea;
+      return true;
+    },
     updateSpeed: () => {
-      if (heading === lastHeading && windUnchanged(state.wind)) {
+      if (
+        heading === lastHeading &&
+        velocityUnchanged(state.wind, lastWind) &&
+        velocityUnchanged(state.current, lastCurrent)
+      ) {
         return;
       }
 
       const ship = state.fleets[1].ships[0];
 
       speed = heading
-        ? getShipSpeed(ship, getCaptain(0), directionMap[heading], state.wind)
+        ? getShipSpeed(
+            ship,
+            getCaptain(0),
+            directionMap[heading],
+            state.wind,
+            state.current,
+          )
         : 0;
 
       lastHeading = heading;
       lastWind = state.wind;
+      lastCurrent = state.current;
       updateInterface.playerFleetSpeed(speed);
     },
     frame: () => startFrame + frameOffset + frameAlternate,

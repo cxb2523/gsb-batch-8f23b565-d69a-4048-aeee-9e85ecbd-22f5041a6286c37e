@@ -1,4 +1,5 @@
 import { Position } from '../../types';
+import type { Velocity } from '../../state/state';
 
 export const getHeadingWindDelta = (d1: number, d2: number) => {
   const delta = Math.abs(d1 - d2);
@@ -8,6 +9,21 @@ export const getHeadingWindDelta = (d1: number, d2: number) => {
   }
 
   return delta;
+};
+
+/*
+  The current affects displacement along the ship’s heading, just like the
+  wind factor. The eight directions are 45° apart, so with a heading/current
+  delta of 0..4 the cosine is 1, √2/2, 0, -√2/2 and -1 respectively.
+
+  Current speed ranges from 0 to 5; a following current at speed 5 therefore
+  boosts speed by 50%, while an opposing current reduces it by 50%. A
+  cross-current (delta 2) and a current with speed 0 leave the speed unchanged.
+ */
+export const getCurrentFactor = (heading: number, current: Velocity) => {
+  const directionDelta = getHeadingWindDelta(heading, current.direction);
+
+  return 1 + (Math.cos((directionDelta * Math.PI) / 4) * current.speed) / 10;
 };
 
 export const hasOars = (shipId: string) => Number(shipId) >= 19;

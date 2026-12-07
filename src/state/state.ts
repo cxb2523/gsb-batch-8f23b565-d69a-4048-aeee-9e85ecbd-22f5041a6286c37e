@@ -59,6 +59,9 @@ const state = {
   fleets,
   dayAtSea: 0,
   gold: 0,
+  // overwritten by updateWorldStatus on setting sail and on every refresh
+  wind: { direction: 0, speed: 0 },
+  current: { direction: 0, speed: 0 },
   quests: [] as QuestId[],
   usedShipsAtPort: {},
   savings: 0,

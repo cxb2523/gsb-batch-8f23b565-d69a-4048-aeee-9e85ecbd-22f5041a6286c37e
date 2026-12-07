@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { getHeadingWindDelta } from './worldUtils';
+import { getCurrentFactor, getHeadingWindDelta } from './worldUtils';
 import {
   getFromToAccountingForWrapAround,
   getXWrapAround,
@@ -29,6 +29,51 @@ describe('getDirectionDelta', () => {
   test('headwind', () => {
     expect(getHeadingWindDelta(5, 1)).toEqual(4);
     expect(getHeadingWindDelta(2, 6)).toEqual(4);
+  });
+});
+
+describe('getCurrentFactor', () => {
+  test('a current with speed 0 never affects speed, regardless of direction', () => {
+    for (let direction = 0; direction < 8; direction += 1) {
+      expect(getCurrentFactor(0, { direction, speed: 0 })).toEqual(1);
+    }
+  });
+
+  test('a following current accelerates the ship and an opposing current slows it', () => {
+    expect(getCurrentFactor(0, { direction: 0, speed: 5 })).toBeCloseTo(1.5);
+    expect(getCurrentFactor(0, { direction: 4, speed: 5 })).toBeCloseTo(0.5);
+
+    // the strongest available current (speed 5) at 45° still gives a boost
+    expect(getCurrentFactor(0, { direction: 1, speed: 5 })).toBeCloseTo(
+      1 + Math.SQRT1_2 / 2,
+    );
+    expect(getCurrentFactor(0, { direction: 7, speed: 5 })).toBeCloseTo(
+      1 + Math.SQRT1_2 / 2,
+    );
+
+    // a side head current slows the ship down
+    expect(getCurrentFactor(0, { direction: 3, speed: 5 })).toBeCloseTo(
+      1 - Math.SQRT1_2 / 2,
+    );
+  });
+
+  test('a cross-current leaves the speed unchanged', () => {
+    expect(getCurrentFactor(0, { direction: 2, speed: 5 })).toEqual(1);
+    expect(getCurrentFactor(0, { direction: 6, speed: 5 })).toEqual(1);
+  });
+
+  test('the effect scales with the current speed', () => {
+    expect(getCurrentFactor(0, { direction: 0, speed: 2 })).toBeCloseTo(1.2);
+    expect(getCurrentFactor(0, { direction: 4, speed: 2 })).toBeCloseTo(0.8);
+  });
+
+  test('turning the heading swaps the following and opposing current effects', () => {
+    const following = getCurrentFactor(0, { direction: 0, speed: 4 });
+    const opposing = getCurrentFactor(4, { direction: 0, speed: 4 });
+
+    expect(following).toBeGreaterThan(1);
+    expect(opposing).toBeLessThan(1);
+    expect(following - 1).toBeCloseTo(1 - opposing);
   });
 });
 

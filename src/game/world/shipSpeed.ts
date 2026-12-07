@@ -1,5 +1,5 @@
 import { shipData, shipWindFactorMap } from '../../data/shipData';
-import { getHeadingWindDelta, hasOars } from './worldUtils';
+import { getCurrentFactor, getHeadingWindDelta, hasOars } from './worldUtils';
 import type { Velocity } from '../../state/state';
 import type { Ship } from './fleets';
 import { Sailor } from '../../data/sailorData';
@@ -23,6 +23,8 @@ const getShipSpeed = (
   sailor: Pick<Sailor, 'navigationLevel' | 'stats'>,
   heading: number,
   wind: Velocity,
+  // an absent or zero-speed current leaves the result unchanged
+  current: Velocity = { direction: 0, speed: 0 },
 ) => {
   const { power, tacking, sailType, minimumCrew, capacity } = shipData[ship.id];
   const directionDelta = getHeadingWindDelta(heading, wind.direction);
@@ -59,7 +61,13 @@ const getShipSpeed = (
       navigationLevelFactor,
   );
 
-  return (baseSpeed * tackingFactor * sailor.stats.seamanship) / 75;
+  // the ocean current adds to (or subtracts from) the displacement along the heading
+  const currentFactor = getCurrentFactor(heading, current);
+
+  return Math.min(
+    40,
+    (baseSpeed * tackingFactor * sailor.stats.seamanship * currentFactor) / 75,
+  );
 };
 
 export default getShipSpeed;

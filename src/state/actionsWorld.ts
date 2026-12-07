@@ -66,8 +66,8 @@ const updateProvisions = () => {
   updateInterface.provisions(provisions);
 };
 
-export const updateWorldStatus = () => {
-  const { position } = state.fleets['1'];
+export const updateWorldStatus = (positionOverride?: Position) => {
+  const position = positionOverride ?? state.fleets['1'].position;
 
   if (!position) {
     throw Error('Player fleet position is not set');

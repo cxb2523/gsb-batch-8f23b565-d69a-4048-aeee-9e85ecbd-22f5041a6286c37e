@@ -173,4 +173,74 @@ describe('getShipSpeed', () => {
       }).toFixed(2),
     ).toEqual('14.78');
   });
+
+  const baseArgs = {
+    ship: { id: '1', cargo: [], crew: 5 },
+    wind: { direction: 0, speed: 3 },
+  };
+
+  test('a following current increases speed and an opposing current decreases it', () => {
+    const noCurrent = getShipSpeed(
+      baseArgs.ship,
+      sailor,
+      0,
+      baseArgs.wind,
+      { direction: 2, speed: 4 }, // cross-current has no effect
+    );
+
+    const withCurrent = getShipSpeed(baseArgs.ship, sailor, 0, baseArgs.wind, {
+      direction: 0,
+      speed: 4,
+    });
+
+    const againstCurrent = getShipSpeed(
+      baseArgs.ship,
+      sailor,
+      0,
+      baseArgs.wind,
+      { direction: 4, speed: 4 },
+    );
+
+    expect(noCurrent).toEqual(
+      getShipSpeed(baseArgs.ship, sailor, 0, baseArgs.wind),
+    );
+    expect(withCurrent).toBeGreaterThan(noCurrent);
+    expect(againstCurrent).toBeLessThan(noCurrent);
+
+    // +/- 40% at current speed 4, mirroring the symmetric factor
+    expect(withCurrent / noCurrent).toBeCloseTo(1.4);
+    expect(againstCurrent / noCurrent).toBeCloseTo(0.6);
+  });
+
+  test('the current contribution responds to heading changes like the wind', () => {
+    // heading 0 rides the current; turning around sails into it
+    const following = getShipSpeed(baseArgs.ship, sailor, 0, baseArgs.wind, {
+      direction: 0,
+      speed: 4,
+    });
+    const opposing = getShipSpeed(baseArgs.ship, sailor, 4, baseArgs.wind, {
+      direction: 0,
+      speed: 4,
+    });
+
+    expect(following).toBeGreaterThan(opposing);
+  });
+
+  test('a zero-speed current does not change the speed', () => {
+    const withoutCurrent = getShipSpeed(
+      baseArgs.ship,
+      sailor,
+      0,
+      baseArgs.wind,
+    );
+    const withZeroCurrent = getShipSpeed(
+      baseArgs.ship,
+      sailor,
+      0,
+      baseArgs.wind,
+      { direction: 4, speed: 0 },
+    );
+
+    expect(withZeroCurrent).toEqual(withoutCurrent);
+  });
 });

@@ -6,7 +6,7 @@ import createWorldNpc, { WorldNpc } from './worldNpc';
 import state from '../../state/state';
 import type { Ship } from './fleets';
 import { hasOars } from './worldUtils';
-import { dock } from '../../state/actionsWorld';
+import { dock, updateWorldStatus } from '../../state/actionsWorld';
 
 const FRAMES_PER_SHIP = 8;
 const SHIP_VARIANTS = 2;
@@ -48,9 +48,18 @@ const createWorldCharacters = (map: Map) => {
     update: () => {
       player.update();
 
+      // keep the persisted fleet position aligned with the player so the
+      // world-time status refresh always uses the current sea area
+      state.fleets[1].position = player.position();
+
       if (Input.getPressedE() && dock(player.position())) {
         player.setHeading('');
         return;
+      }
+
+      // wind and current of the new sea area are refreshed together
+      if (player.onSeaAreaChange()) {
+        updateWorldStatus(player.position());
       }
 
       const direction = Input.getDirection({ includeOrdinal: true });
@@ -60,6 +69,7 @@ const createWorldCharacters = (map: Map) => {
         player.setHeading(direction);
       }
 
+      // a single recalculation covers heading, wind, current and sea-area changes
       player.updateSpeed();
 
       const heading = player.heading();
