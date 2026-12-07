@@ -10,6 +10,24 @@ var updatedScreenSize = false;
 var startupTimeStr = "";
 var loadProgressFrac = 0;
 var fakeProgressPercentStart = 80 + Math.random() * 15;
+
+// ---- Runtime state shared between the page shell and the WASM module ----
+// What the shell currently believes the module's focus state is.
+var gameFocused = true;
+// Last mobile flag reported to the module (used to avoid redundant calls).
+var lastMobileFlag = null;
+// Pause requested through document visibility (tab hidden / minimized).
+var visibilityPaused = false;
+// Coalescing state for resize / fullscreen / DPR changes.
+var resizeRafPending = false;
+var resizeQueuedInformC = false;
+var lastReportedWidth = 0;
+var lastReportedHeight = 0;
+var lastReportedDpr = 0;
+// Throttle for re-asserting runtime state on repeated pointer interaction.
+var lastReassertTime = 0;
+var REASSERT_INTERVAL_MS = 250;
+
 window.addEventListener("DOMContentLoaded", domContentLoaded);
 window.addEventListener("load", function () {
   console.log("Load event received");
@@ -29,6 +47,20 @@ function inIframe() {
   } catch (e) {
     return true;
   }
+}
+
+// True only once the module is loaded and the user has actually started a game.
+// Every call into the module must be gated on this so we never touch the
+// module before it is ready or while the start overlay is still showing.
+function moduleReady() {
+  return (
+    postRunDone &&
+    gameStarted &&
+    requestedCanvas &&
+    typeof Module !== "undefined" &&
+    Module &&
+    Module.asm
+  );
 }
 
 function updateLoadProgress() {
@@ -53,16 +85,50 @@ function domContentLoaded() {
   if (!postRunDone) {
     resizeCanvas(false);
   }
-  window.addEventListener("blur", (ev) => setGameFocus(false));
-  window.addEventListener("focus", (ev) => setGameFocus(true));
+  window.addEventListener("blur", () => setGameFocus(false));
+  window.addEventListener("focus", () => setGameFocus(true));
   canvas.onpointerdown = beginPointerDrag;
   canvas.onpointerup = endPointerDrag;
+  // Visibility drives pause/resume. Registered once here; the handler itself
+  // no-ops until the module is ready and the game has started.
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  // resize and fullscreen transitions are funneled through one coalesced path.
+  window.addEventListener("resize", onWindowResize, false);
+  document.addEventListener("fullscreenchange", onFullscreenChange, false);
+  document.addEventListener("webkitfullscreenchange", onFullscreenChange, false);
+  if (typeof matchMedia === "function") {
+    // A DPR change (cross-monitor drag, browser zoom) can happen without a
+    // resize event; treat it as the same coalesced geometry update and re-arm
+    // the query for the new devicePixelRatio so later changes are still seen.
+    let watchDpr = function () {
+      let dprQuery = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      let onDprChange = function () {
+        scheduleCanvasResize(true);
+        if (dprQuery.removeEventListener) {
+          dprQuery.removeEventListener("change", onDprChange);
+        } else if (dprQuery.removeListener) {
+          dprQuery.removeListener(onDprChange);
+        }
+        watchDpr();
+      };
+      if (dprQuery.addEventListener) {
+        dprQuery.addEventListener("change", onDprChange);
+      } else if (dprQuery.addListener) {
+        dprQuery.addListener(onDprChange);
+      }
+    };
+    watchDpr();
+  }
   theDomLoaded = true;
 }
 
 function beginPointerDrag(e) {
   let canvas = document.getElementById("canvas");
   canvas.setPointerCapture(e.pointerId);
+  // Every tap/click on the canvas covers menu navigation and retry/restart
+  // presses. Re-assert focus/mobile so a freshly started run can never keep a
+  // stale flag (this also recovers keyboard input after a background switch).
+  reassertRuntimeState();
 }
 
 function endPointerDrag(e) {
@@ -70,9 +136,22 @@ function endPointerDrag(e) {
   canvas.releasePointerCapture(e.pointerId);
 }
 
+// Send the module a focus value, but only when the module is live and only
+// when the value actually changes so blur/focus storms cannot desync it.
 function setGameFocus(f) {
-  if (postRunDone) {
-    Module.ccall("set_game_focus", "v", ["number"], [f]);
+  if (!moduleReady()) {
+    // Remember the intent for the next syncRuntimeState() (e.g. after restart).
+    gameFocused = !!f;
+    return;
+  }
+  if (gameFocused === f) {
+    return;
+  }
+  gameFocused = !!f;
+  try {
+    Module.ccall("set_game_focus", "v", ["number"], [f ? 1 : 0]);
+  } catch (err) {
+    console.log("set_game_focus failed", err);
   }
 }
 
@@ -127,20 +206,76 @@ function hideOverlay() {
   hideOverlayGradient();
 }
 
+// Read the current coarse-pointer (touch) state as the module's mobile flag.
+function currentMobileFlag() {
+  return matchMedia("(pointer:coarse)").matches ? 1 : 0;
+}
+
+// Push the shell's current view of focus / mobile / size into the module.
+// forceFlags re-sends focus and mobile even if their cached values are
+// unchanged (used when a fresh run may have reset the module's internal
+// state); forceResize makes the viewport report bypass the change guard.
+function syncRuntimeState(forceFlags, forceResize) {
+  if (!moduleReady()) {
+    return;
+  }
+  let canvas = document.getElementById("canvas");
+  if (canvas) {
+    canvas.focus();
+  }
+  let mobile = currentMobileFlag();
+  try {
+    if (forceFlags) {
+      Module.ccall("set_game_focus", "v", ["number"], [gameFocused ? 1 : 0]);
+      Module.ccall("set_is_mobile", "v", ["number"], [mobile]);
+    } else {
+      // Focus only re-sends when the shell's notion actually changed.
+      setGameFocus(gameFocused);
+      if (mobile !== lastMobileFlag) {
+        Module.ccall("set_is_mobile", "v", ["number"], [mobile]);
+      }
+    }
+    lastMobileFlag = mobile;
+  } catch (err) {
+    console.log("syncRuntimeState flags failed", err);
+  }
+  // Always re-evaluate the viewport; resizeCanvas itself skips a redundant
+  // report unless forceResize asks for it to be delivered regardless.
+  resizeCanvas(true, !!forceResize);
+}
+
+// Lightweight, throttled re-assertion invoked on canvas interaction (which
+// always precedes a menu/restart press). A pointer gesture means the window is
+// actively focused, so the module's focus is re-asserted as true and the
+// mobile flag is re-delivered; this repairs input loss after a background
+// switch and keeps a freshly (re)started run from inheriting stale state.
+// Throttling prevents spamming while a touch control is held down.
+function reassertRuntimeState() {
+  if (!moduleReady()) {
+    return;
+  }
+  let now = Date.now();
+  if (now - lastReassertTime < REASSERT_INTERVAL_MS) {
+    return;
+  }
+  lastReassertTime = now;
+  gameFocused = true;
+  // Force the flags across (a new run may have reset module-internal state);
+  // viewport is still only re-sent when its change guard says it changed.
+  syncRuntimeState(true, false);
+}
+
 function startGame() {
   try {
     console.log("Registering event listeners");
     window.addEventListener("beforeunload", function (event) {
-      Module.ccall("app_terminate_if_necessary", "v");
+      if (moduleReady()) {
+        Module.ccall("app_terminate_if_necessary", "v");
+      }
     });
     window.addEventListener("unload", function (event) {
-      Module.ccall("app_terminate_if_necessary", "v");
-    });
-    document.addEventListener("visibilitychange", function () {
-      if (document.visibilityState === "visible") {
-        Module.ccall("app_resume", "v");
-      } else {
-        Module.ccall("app_pause", "v");
+      if (moduleReady()) {
+        Module.ccall("app_terminate_if_necessary", "v");
       }
     });
     console.log("Confirming accept in app");
@@ -152,11 +287,13 @@ function startGame() {
         ["number"],
         [matchMedia("(pointer:coarse)").matches]
       );
+      lastMobileFlag = currentMobileFlag();
     } catch (err4) {}
     gameStarted = true;
-    if (!updatedScreenSize) {
-      resizeCanvas(true);
-    }
+    // Make the initial focus/size state explicit and guarantee the first
+    // size report actually reaches the module.
+    gameFocused = document.hasFocus ? document.hasFocus() : true;
+    syncRuntimeState(true, true);
   } catch (err) {
     if (!showedStartGameError) {
       let foundModuleAsm = false;
@@ -259,13 +396,81 @@ function parseUrlArgumentInt(name) {
   }
 }
 
-function resizeCanvas(informC) {
+// Visibility: hidden -> pause, visible -> resume. Never touch the module
+// before the game started / module is ready, and keep resume consistent with
+// the current window focus so returning to a blurred window stays paused.
+function handleVisibilityChange() {
+  if (!moduleReady()) {
+    return;
+  }
+  if (document.visibilityState === "visible") {
+    visibilityPaused = false;
+    try {
+      Module.ccall("app_resume", "v");
+    } catch (err) {
+      console.log("app_resume failed", err);
+    }
+    // Reconcile focus: the window may still be blurred when shown again.
+    let focused = document.hasFocus ? document.hasFocus() : true;
+    setGameFocus(focused);
+  } else {
+    visibilityPaused = true;
+    try {
+      Module.ccall("app_pause", "v");
+    } catch (err) {
+      console.log("app_pause failed", err);
+    }
+  }
+}
+
+// One coalesced entry point for every geometry change (window resize,
+// fullscreen enter/exit, DPR change). A burst of resize events collapses to a
+// single report using the latest requested mode, so an old size can never be
+// sent after a newer one and the module is never updated twice for one change.
+function scheduleCanvasResize(informC) {
+  resizeQueuedInformC = resizeQueuedInformC || informC;
+  if (resizeRafPending) {
+    return;
+  }
+  resizeRafPending = true;
+  let raf =
+    window.requestAnimationFrame ||
+    function (cb) {
+      return setTimeout(function () {
+        cb(performance.now());
+      }, 16);
+    };
+  raf(function () {
+    resizeRafPending = false;
+    var inform = resizeQueuedInformC;
+    resizeQueuedInformC = false;
+    resizeCanvas(inform, false);
+  });
+}
+
+function onWindowResize() {
+  scheduleCanvasResize(true);
+}
+
+// Fullscreen transitions also fire resize events; route through the same
+// coalesced path instead of a separate delayed report.
+function onFullscreenChange() {
+  // Give the browser a frame to settle the new fullscreen viewport, then let
+  // the coalesced resize read the final innerWidth/innerHeight/DPR.
+  scheduleCanvasResize(true);
+}
+
+// Resize the canvas element to match the window and optionally report the new
+// viewport to the module. forceReport bypasses the "nothing changed" /
+// "already reported once" guards so restart and fullscreen sync always land.
+function resizeCanvas(informC, forceReport) {
   let iw = window.innerWidth;
   let ih = window.innerHeight;
+  let dpr = window.devicePixelRatio || 1;
   let canvas = document.getElementById("canvas");
   let border = document.getElementById("canvas_border");
-  canvas.width = iw * window.devicePixelRatio;
-  canvas.height = ih * window.devicePixelRatio;
+  canvas.width = Math.round(iw * dpr);
+  canvas.height = Math.round(ih * dpr);
   border.style.marginTop = "0px";
   let gradient = document.getElementById("gradient");
   let webViewContent = document.getElementById("webview_content");
@@ -281,14 +486,31 @@ function resizeCanvas(informC) {
       e.style.borderRadius = "0px";
     }
   });
-  if (informC && gameStarted && requestedCanvas) {
-    Module.ccall(
-      "update_screen_size",
-      "v",
-      ["number", "number", "number"],
-      [canvas.width, canvas.height, window.devicePixelRatio]
-    );
-    updatedScreenSize = true;
+  if (informC && moduleReady()) {
+    // Skip redundant reports; forceReport (restart/fullscreen) overrides.
+    if (
+      !forceReport &&
+      updatedScreenSize &&
+      canvas.width === lastReportedWidth &&
+      canvas.height === lastReportedHeight &&
+      dpr === lastReportedDpr
+    ) {
+      return;
+    }
+    try {
+      Module.ccall(
+        "update_screen_size",
+        "v",
+        ["number", "number", "number"],
+        [canvas.width, canvas.height, dpr]
+      );
+      lastReportedWidth = canvas.width;
+      lastReportedHeight = canvas.height;
+      lastReportedDpr = dpr;
+      updatedScreenSize = true;
+    } catch (err) {
+      console.log("update_screen_size failed", err);
+    }
   }
 }
 
@@ -298,6 +520,12 @@ function stopContextMenu(event) {
 }
 var Module = {
   locateFile: function (path, prefix) {
+    // Blob/data/http(s) URLs produced by the asset loaders are already
+    // absolute; returning them verbatim keeps the module working when assets
+    // are embedded as Blob URLs (local/self-contained builds).
+    if (/^(blob:|data:|[a-z]+:\/\/)/i.test(path)) {
+      return path;
+    }
     if (prefix == "") {
       return "" + path;
     }
@@ -311,26 +539,19 @@ var Module = {
   postRun: [
     function () {
       console.log("postRun() called");
-      document.onfullscreenchange = function () {
-        setTimeout(function () {
-          resizeCanvas(true);
-          if (document.fullscreenElement && gameStarted && requestedCanvas) {
-            let canvas = document.getElementById("canvas");
-            Module.ccall(
-              "update_screen_size",
-              "v",
-              ["number", "number", "number"],
-              [canvas.width, canvas.height, 1]
-            );
-          }
-        }, 500);
-      };
-      window.addEventListener("resize", (event) => resizeCanvas(true), false);
+      // Geometry/fullscreen/visibility listeners are registered once in
+      // domContentLoaded and funnel through the coalesced resize path.
       if (theDomLoaded) {
-        resizeCanvas(true);
+        resizeCanvas(true, true);
       }
       console.log("Registering keydown listener");
       window.addEventListener("keydown", (e) => {
+        if (!moduleReady()) {
+          return;
+        }
+        // A key can also confirm a menu/restart prompt; make sure the module
+        // still considers itself focused so the input is never dropped.
+        setGameFocus(true);
         ccall("keydown_browser", "v", ["string"], [e.key]);
       });
       postRunDone = true;
@@ -443,7 +664,8 @@ function webViewClose() {
       content.removeChild(webViewIframe);
     }
     setTimeout(function () {
-      Module.ccall("set_game_focus", "v", ["number"], [true]);
+      // Returning from the in-app webview means the game has focus again.
+      setGameFocus(true);
     }, 100);
   } catch (err) {
     webViewError("unknown", err);
@@ -454,7 +676,7 @@ function webViewOpen(path) {
   try {
     let arr = readLocalFile(path);
     let html = new TextDecoder("utf-8").decode(arr);
-    if (webViewIframe == null) {
+    if (webviewIframe == null) {
       window.onmessage = function (e) {
         webViewPostMessage(e.data);
       };

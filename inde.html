@@ -12,8 +12,6 @@
     <!doctype html>
     <html lang="en-us">
       <head>
-        <script src="https://deckard.openprocessing.org/user485717/visual2458132/hf42bec4b58ab09712c0f3bedb92cada1/index.wasm.js"></script>
-        <script src="https://deckard.openprocessing.org/user485717/visual2458132/hf42bec4b58ab09712c0f3bedb92cada1/index.data.js"></script>
         <title>Drive | Mad</title>
       </head>
 
@@ -51,7 +49,14 @@
           <div id="webview_content"></div>
         </div>
 
-        <!-- script -->
+        <!-- Asset loaders: expose Blob URLs as window['index.wasm'] /
+             window['index.data']. They must run before the module glue. -->
+        <script src="https://deckard.openprocessing.org/user485717/visual2458132/hf42bec4b58ab09712c0f3bedb92cada1/index.wasm.js"></script>
+        <script src="https://deckard.openprocessing.org/user485717/visual2458132/hf42bec4b58ab09712c0f3bedb92cada1/index.data.js"></script>
+        <!-- Page shell first (defines Module + runtime state), then the
+             Emscripten module glue that extends Module. -->
+        <script src="js/script.js"></script>
+        <script src="js/scripts.js"></script>
       </body>
     </html>
   </body>
