@@ -61,26 +61,16 @@ export function appraise(ctx) {
   const { clay, commission, glazeStats, fireResult, telemetry, schedule } = ctx;
   const req = commission?.require ?? {};
   const notes = [];
-  const met = {};
 
   const m = clay.metrics();
   const prop = proportions(clay);
   const form = FORMS[req.form] ?? FORMS.jar;
 
-  /* ---------------- FORM ---------------- */
-  const { p: sil } = silhouetteProfile(clay, 28);
-  let err = 0;
-  for (let i = 0; i < 28; i++) {
-    const t = i / 27;
-    const target = clamp(form.profile(t), 0.05, 1.25);
-    err += (sil[i] - target) ** 2;
-  }
-  err = Math.sqrt(err / 28);
-  const shapeScore = clamp01(1 - err / (form.tol ?? 0.26));
-
-  const ratio = m.height / Math.max(0.6, m.diameter);
-  const ratioErr = Math.abs(ratio - form.ratio) / Math.max(0.25, form.ratio * 0.55);
-  const ratioScore = clamp01(1 - ratioErr);
+  /* ---------------- FORM ----------------
+     measureForm() is the same measurement the live brief evaluator
+     uses, so the Form score here and the live "A <form>" tick are one
+     calculation, not two copies that can drift apart. */
+  const { shapeScore, ratioScore, ratio } = measureForm(clay, req, form);
 
   const formScore = 100 * (0.52 * shapeScore + 0.28 * ratioScore + 0.20 * prop.grace);
 
@@ -136,42 +126,25 @@ export function appraise(ctx) {
   }
   for (const n of fr.notes ?? []) notes.push({ good: n.good ? 1 : 0, bad: n.bad ? 1 : 0, t: n.t });
 
-  /* ---------------- BRIEF ---------------- */
-  let reqTotal = 0, reqMet = 0;
-  const check = (key, ok, label) => {
-    reqTotal++; if (ok) reqMet++;
-    met[key] = { ok, label };
-  };
-
-  if (req.form) check('form', shapeScore > 0.46 && ratioScore > 0.34, `A ${form.name.toLowerCase()}`);
-  if (req.minH) check('minH', m.height >= req.minH, `At least ${req.minH} cm tall`);
-  if (req.maxH) check('maxH', m.height <= req.maxH, `No taller than ${req.maxH} cm`);
-  if (req.minD) check('minD', m.diameter >= req.minD, `At least ${req.minD} cm across`);
-  if (req.maxD) check('maxD', m.diameter <= req.maxD, `No wider than ${req.maxD} cm`);
-  if (req.maxWall) check('maxWall', m.meanWall <= req.maxWall, `Wall under ${req.maxWall} cm`);
-  if (req.glaze) {
-    const dom = dominantGlaze(gs);
-    check('glaze', dom === req.glaze, `Glazed in ${glazeName(req.glaze)}`);
-  }
-  /* Which clay it was thrown from.
-     Three of the four bodies are unlocked by commissions and then never
-     asked for by anything, so winning Reach Porcelain bought a line in
-     a menu. A brief can name one now, which is also true of the trade:
-     a client who wants a translucent white pot is not asking politely
-     for it to be white, they are telling you which clay to buy. */
-  if (req.body) check('body', clay.bodyDef?.id === req.body, `Thrown in ${bodyName(req.body)}`);
-  if (req.effect) {
-    const has = hasEffect(fr, req.effect);
-    check('effect', has, `Show ${effectName(req.effect)}`);
-  }
-  if (req.atmos) {
-    const red = schedule?.reduction ?? 0;
-    check('atmos', req.atmos === 'reduction' ? red > 0.5 : red < 0.25,
-      req.atmos === 'reduction' ? 'Fired in reduction' : 'Fired in oxidation');
-  }
-  if (req.minPeak) check('minPeak', (schedule?.peak ?? 0) >= req.minPeak, `Peak at least ${req.minPeak}°C`);
-  if (req.maxPeak) check('maxPeak', (schedule?.peak ?? 9999) <= req.maxPeak, `Peak no more than ${req.maxPeak}°C`);
-  if (req.noDefects) check('noDefects', (fr.defects?.length ?? 0) === 0 && !fr.destroyed, 'No faults at all');
+  /* ---------------- BRIEF ----------------
+     Every requirement rule lives in evaluateRequirements() — the same
+     function the live commission card renders through
+     liveRequirements(). Appraise does not re-judge a single row: it
+     counts the verdicts the shared evaluator produced from these exact
+     artifacts. That is the structural fix for "the kiln card was all
+     green but the Brief was deducted", and vice versa. */
+  const brief = evaluateRequirements({
+    clay,
+    commission,
+    glazeStats: gs,
+    schedule: schedule ?? null,
+    fireResult: fr,
+    scheduleCommitted: true,
+    fireComplete: true,
+  });
+  const met = brief.met;
+  const reqTotal = brief.counted.length;
+  const reqMet = brief.counted.filter((k) => met[k]?.ok === true).length;
 
   const briefScore = reqTotal === 0 ? 85 : 100 * (reqMet / reqTotal);
 
@@ -187,11 +160,22 @@ export function appraise(ctx) {
   if (req.minScore && total < req.minScore) {
     notes.push({ bad: 1, t: `The brief asked for at least ${req.minScore}. This is ${total}.` });
   }
+  /* The grade floor is a gate on the final total rather than one of the
+     counted requirement rows. Record its verdict beside the others so
+     the report's Brief list and the acceptance flag tell the same story. */
+  if (req.minScore) {
+    met.minScore = { key: 'minScore', ok: total >= req.minScore, label: requirementLabel('minScore', req), gate: true };
+  }
 
   const grade = gradeFor(total);
-  const briefOk = reqTotal === 0 || reqMet === reqTotal;
+  /* briefOk is read off the exact met map the live card and the Brief
+     row use — there is no second brief verdict for the pay formula. */
+  const briefOk = reqTotal === 0 || brief.counted.every((k) => met[k]?.ok === true);
   const accepted = !fr.destroyed && total >= 40 && (!req.minScore || total >= req.minScore);
 
+  /* A destroyed piece pays zero before the multiplier is consulted:
+     the ruin path can never produce a payout, however the requirement
+     rows landed, and an accepted piece can never be paid as a ruin. */
   const payMult = fr.destroyed ? 0 : payMultiplier(total, briefOk);
   const pay = Math.round((commission?.pay ?? 60) * payMult);
   const rep = Math.round((commission?.rep ?? 50) * (fr.destroyed ? 0.06 : payMult * 0.9));
@@ -204,7 +188,7 @@ export function appraise(ctx) {
       { k: 'Fire', v: Math.round(fireScore) },
       { k: 'Brief', v: Math.round(briefScore) },
     ],
-    total, grade, notes, met, accepted, pay, rep,
+    total, grade, notes, met, briefOk, accepted, pay, rep,
     destroyed: !!fr.destroyed,
     destroyReason: fr.destroyReason,
     title: fr.title,
@@ -267,13 +251,56 @@ function hasEffect(fr, e) {
 export { dominantGlaze, glazeName, effectName };
 
 /* ------------------------------------------------------------------ */
-/*  Live checks shown on the commission card while you are working     */
+/*  The brief, judged in one place                                     */
 /* ------------------------------------------------------------------ */
 
-export function liveRequirements(clay, commission, glazeStats, schedule, fireResult) {
-  const req = commission?.require ?? {};
-  const m = clay.metrics();
+/**
+ * The order the commission card prints requirements in. The HUD's HTML
+ * labels, the live map and the appraisal's met rows all key off this
+ * list, so a requirement cannot be added to one surface and forgotten
+ * on another.
+ */
+export const BRIEF_KEY_ORDER = [
+  'form', 'minH', 'maxH', 'minD', 'maxD', 'maxWall',
+  'glaze', 'body', 'effect', 'atmos', 'minPeak', 'maxPeak',
+  'noDefects', 'minScore',
+];
+
+/** The keys a commission actually states, in card order. */
+export function briefKeys(req = {}) {
+  return BRIEF_KEY_ORDER.filter((k) => req[k] !== undefined && req[k] !== null && req[k] !== false);
+}
+
+/** Plain sentence-form label for a requirement — the wording the
+ *  appraisal's Brief list and the headless acceptance script assert. */
+export function requirementLabel(key, req = {}) {
   const form = FORMS[req.form] ?? FORMS.jar;
+  switch (key) {
+    case 'form': return `A ${form.name.toLowerCase()}`;
+    case 'minH': return `At least ${req.minH} cm tall`;
+    case 'maxH': return `No taller than ${req.maxH} cm`;
+    case 'minD': return `At least ${req.minD} cm across`;
+    case 'maxD': return `No wider than ${req.maxD} cm`;
+    case 'maxWall': return `Wall under ${req.maxWall} cm`;
+    case 'glaze': return `Glazed in ${glazeName(req.glaze)}`;
+    case 'body': return `Thrown in ${bodyName(req.body)}`;
+    case 'effect': return `Show ${effectName(req.effect)}`;
+    case 'atmos': return req.atmos === 'reduction' ? 'Fired in reduction' : 'Fired in oxidation';
+    case 'minPeak': return `Peak at least ${req.minPeak}°C`;
+    case 'maxPeak': return `Peak no more than ${req.maxPeak}°C`;
+    case 'noDefects': return 'No faults at all';
+    case 'minScore': return `Graded at least ${req.minScore}`;
+    default: return key;
+  }
+}
+
+/**
+ * The silhouette/ratio measurement behind the form requirement and the
+ * Form mark. One implementation for both, so "reads as a cup" means the
+ * same thing on the wheel card and in the appraisal.
+ */
+export function measureForm(clay, req = {}, form = FORMS[req.form] ?? FORMS.jar) {
+  const m = clay.metrics();
   const { p: sil } = silhouetteProfile(clay, 28);
   let err = 0;
   for (let i = 0; i < 28; i++) {
@@ -284,22 +311,167 @@ export function liveRequirements(clay, commission, glazeStats, schedule, fireRes
   const shapeScore = clamp01(1 - err / (form.tol ?? 0.26));
   const ratio = m.height / Math.max(0.6, m.diameter);
   const ratioScore = clamp01(1 - Math.abs(ratio - form.ratio) / Math.max(0.25, form.ratio * 0.55));
+  return { form, m, shapeScore, ratioScore, ratio };
+}
 
-  const out = {};
-  const put = (k, ok) => { out[k] = { ok }; };
-  if (req.form) put('form', shapeScore > 0.46 && ratioScore > 0.34);
-  if (req.minH) put('minH', m.height >= req.minH);
-  if (req.maxH) put('maxH', m.height <= req.maxH);
-  if (req.minD) put('minD', m.diameter >= req.minD);
-  if (req.maxD) put('maxD', m.diameter <= req.maxD);
-  if (req.maxWall) put('maxWall', m.meanWall <= req.maxWall);
-  if (req.glaze && glazeStats) put('glaze', dominantGlaze(glazeStats) === req.glaze);
-  if (req.body) put('body', clay.bodyDef?.id === req.body);
-  if (req.atmos && schedule) {
-    put('atmos', req.atmos === 'reduction' ? schedule.reduction > 0.5 : schedule.reduction < 0.25);
+/**
+ * Judge every requirement in a commission against one snapshot of the
+ * work. THIS is the single fact source the task asks for: appraise()
+ * counts these verdicts for the Brief mark, briefOk and pay, and the
+ * live commission card renders the same map through liveRequirements().
+ *
+ * Verdicts are tri-state:
+ *   true  — the work meets the requirement from the evidence given;
+ *   false — the work violates it;
+ *   null  — the evidence does not exist yet (no glaze statistics, no
+ *           committed kiln schedule, no opened firing). The UI shows
+ *           these as PENDING instead of borrowing a verdict from a
+ *           factory placeholder schedule or an unfinished firing.
+ *
+ * Readiness is explicit because the same object means different things
+ * at different stages: the default schedule in the glaze room is a
+ * placeholder, not the plan this commission will fire on, and the
+ * mid-firing analytic result is not the opened kiln.
+ *
+ * Returns `{ met, order, counted, total, metCount, pendingCount,
+ * briefOk }`. `counted` is the list of rows that feed the Brief score
+ * and briefOk; `minScore` is a final-grade gate and carries `gate: true`.
+ */
+export function evaluateRequirements(input = {}) {
+  const { clay, commission } = input;
+  const req = commission?.require ?? {};
+  const glazeStats = input.glazeStats ?? null;
+  const schedule = input.schedule ?? null;
+  const fireResult = input.fireResult ?? null;
+  const scheduleReady = input.scheduleCommitted === true && !!schedule;
+  const fireReady = input.fireComplete === true && !!fireResult;
+
+  const m = clay?.metrics?.() ?? { height: 0, diameter: 0, meanWall: 0 };
+  const met = {};
+  const counted = [];
+  let metCount = 0;
+  let pendingCount = 0;
+
+  const put = (key, ok, label, extra = {}) => {
+    const entry = { key, ok, label: label ?? requirementLabel(key, req), ...extra };
+    if (ok === null) {
+      entry.pending = true;
+      pendingCount++;
+    }
+    met[key] = entry;
+    if (!extra.gate) {
+      counted.push(key);
+      if (ok === true) metCount++;
+    }
+  };
+
+  for (const key of briefKeys(req)) {
+    const label = requirementLabel(key, req);
+    switch (key) {
+      case 'form': {
+        const { shapeScore, ratioScore } = measureForm(clay, req);
+        put(key, shapeScore > 0.46 && ratioScore > 0.34, label);
+        break;
+      }
+      case 'minH':
+        put(key, m.height >= req.minH, label);
+        break;
+      case 'maxH':
+        put(key, m.height <= req.maxH, label);
+        break;
+      case 'minD':
+        put(key, m.diameter >= req.minD, label);
+        break;
+      case 'maxD':
+        put(key, m.diameter <= req.maxD, label);
+        break;
+      case 'maxWall':
+        put(key, m.meanWall <= req.maxWall, label);
+        break;
+      case 'body':
+        put(key, clay?.bodyDef?.id === req.body, label);
+        break;
+      case 'glaze':
+        /* The same dominantGlaze() appraise uses on the post-fire
+           statistics; with no survey yet the row is pending. */
+        put(key, glazeStats ? dominantGlaze(glazeStats) === req.glaze : null, label);
+        break;
+      case 'atmos':
+        if (!scheduleReady) put(key, null, label);
+        else {
+          const red = schedule.reduction ?? 0;
+          put(key, req.atmos === 'reduction' ? red > 0.5 : red < 0.25, label);
+        }
+        break;
+      case 'minPeak':
+        if (!scheduleReady) put(key, null, label);
+        else put(key, (schedule.peak ?? 0) >= req.minPeak, label);
+        break;
+      case 'maxPeak':
+        if (!scheduleReady) put(key, null, label);
+        else put(key, (schedule.peak ?? 9999) <= req.maxPeak, label);
+        break;
+      case 'effect':
+        /* Effects are what the kiln gives back. Until the firing is
+           complete there is no verdict — never a silent false. */
+        put(key, fireReady ? hasEffect(fireResult, req.effect) : null, label);
+        break;
+      case 'noDefects':
+        put(key, fireReady ? (fireResult.defects?.length ?? 0) === 0 && !fireResult.destroyed : null, label);
+        break;
+      case 'minScore':
+        /* A gate on the final total; the live card has no total yet. */
+        put(key, input.total == null ? null : input.total >= req.minScore, label, { gate: true });
+        break;
+      default:
+        put(key, null, label);
+    }
   }
-  if (req.minPeak && schedule) put('minPeak', schedule.peak >= req.minPeak);
-  if (req.maxPeak && schedule) put('maxPeak', schedule.peak <= req.maxPeak);
-  if (req.effect && fireResult) put('effect', hasEffect(fireResult, req.effect));
-  return out;
+
+  const briefOk = counted.length === 0 || counted.every((k) => met[k]?.ok === true);
+  return {
+    met,
+    order: briefKeys(req),
+    counted,
+    total: counted.length,
+    metCount,
+    pendingCount,
+    briefOk,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Live checks shown on the commission card while you are working     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The card's view of the brief. A thin adapter over
+ * evaluateRequirements() that preserves the five-argument call the game
+ * and the benches have always used and translates the stage evidence:
+ *
+ *   liveRequirements(clay, commission)                 // the wheel:
+ *                                                      // geometry only
+ *   liveRequirements(clay, commission, glazeStats)     // the glaze room:
+ *                                                      // + glaze verdict
+ *   liveRequirements(clay, commission, gs, schedule,
+ *                    null, { scheduleCommitted: true }) // the kiln:
+ *                                                      // + plan verdicts
+ *   liveRequirements(clay, commission, gs, schedule,
+ *                    fireResult)                        // after the open:
+ *                                                      // every verdict
+ *
+ * The returned map is keyed by requirement key with `{ ok, pending,
+ * label }`; `ok` is true/false/null (null = PENDING).
+ */
+export function liveRequirements(clay, commission, glazeStats = null, schedule = null, fireResult = null, opts = {}) {
+  const { met } = evaluateRequirements({
+    clay,
+    commission,
+    glazeStats,
+    schedule,
+    fireResult,
+    scheduleCommitted: opts.scheduleCommitted ?? schedule != null,
+    fireComplete: opts.fireComplete ?? fireResult != null,
+  });
+  return met;
 }

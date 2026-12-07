@@ -2325,8 +2325,15 @@ export class Game {
       const gs = this.field.stats();
       gs.slotIds = this.slots.map((s) => s?.id ?? null);
       this._glazeStats = gs;
+      /* In the glaze room no kiln plan for THIS commission exists yet:
+         this.schedule is the factory default carried from startThrow, a
+         placeholder the kiln panel will replace (or the Guild will set).
+         Passing no committed schedule keeps atmos/peak/effect rows
+         PENDING here instead of verdicting them against that default —
+         which is what used to show an oxidation brief green by accident
+         and a reduction brief red before anyone had lit anything. */
       this.hud.setCommission(this.commission,
-        liveRequirements(this.clay, this.commission, gs, this.schedule, null));
+        liveRequirements(this.clay, this.commission, gs));
     }
   }
 
@@ -2413,7 +2420,12 @@ export class Game {
 
     this.hud.kilnPanel(
       this.schedule,
-      () => this.hud.updateKilnPanel(this.schedule, this.save.coin, need),
+      () => {
+        this.hud.updateKilnPanel(this.schedule, this.save.coin, need);
+        // Every slider move re-judges atmos/peak against the same
+        // schedule object fire() and appraise() will use.
+        this._refreshBriefLive();
+      },
       {
         mode: this.firingMode(),
         onMode: (m) => {
@@ -2425,12 +2437,35 @@ export class Game {
       },
     );
     this.hud.updateKilnPanel(this.schedule, this.save.coin, need);
+    // The plan is now committed (the Guild set it or the player owns
+    // the sliders): the kiln card's atmosphere/peak rows become live
+    // verdicts from the shared evaluator. Effect rows stay PENDING
+    // until the kiln is opened.
+    this._briefAcc = 0;
+    this._refreshBriefLive();
 
     // carry the pot to the kiln
     this._moveTo = new THREE.Vector3(KILN_POS.x, this.studio.kilnShelfY, KILN_POS.z);
     this.eng.rig.frame(
       new THREE.Vector3(KILN_POS.x, this.studio.kilnShelfY + 14, KILN_POS.z + 8), 150, 1.36, -0.10
     );
+  }
+
+  /**
+   * Repaint the commission card from the one shared evaluator with the
+   * kiln stage's readiness rules: the committed schedule judges atmos,
+   * minPeak and maxPeak now (the exact values appraise reads), while
+   * effect/noDefects wait for the opened kiln. openKiln() replaces the
+   * map with appraise's final `met`.
+   */
+  _refreshBriefLive() {
+    if (!this.commission || !this.clay || this.hud?.overlayOpen) return;
+    let gs = this._glazeStats ?? null;
+    if (gs && !gs.slotIds) gs.slotIds = this.slots.map((s) => s?.id ?? null);
+    const live = liveRequirements(this.clay, this.commission, gs, this.schedule, null, {
+      scheduleCommitted: true,
+    });
+    this.hud.setCommission(this.commission, live);
   }
 
   /** 'guild' or 'hand'. Guild unless the player has said otherwise. */
@@ -2495,6 +2530,10 @@ export class Game {
     this.pot.rotation.y += dt * 0.12;
     this._kilnHeat = damp(this._kilnHeat ?? 0, 0.10, 2, dt);
     this.firing.temp = 20;
+    // The sliders already refresh on input; this covers programmatic
+    // schedule changes (mode switch rebuilds the panel via startKiln).
+    this._briefAcc = (this._briefAcc ?? 0) + dt;
+    if (this._briefAcc > 0.2) { this._briefAcc = 0; this._refreshBriefLive(); }
   }
 
   lightKiln() {
@@ -2571,7 +2610,13 @@ export class Game {
     const f = this.firing;
     f.t += dt;
     this._fireTick = (this._fireTick ?? 0) + dt;
-    if (this._fireTick > 0.2) { this._fireTick = 0; this._firingNarration(); }
+    if (this._fireTick > 0.2) {
+      this._fireTick = 0;
+      this._firingNarration();
+      // Keep the commission card's schedule rows live through the fire;
+      // effect rows stay PENDING because the door is still shut.
+      this._refreshBriefLive();
+    }
     const prog = clamp01(f.t / f.dur);
     const T = kilnCurve(this.schedule, prog);
     f.rising = T >= f.temp;
@@ -2705,6 +2750,11 @@ export class Game {
       schedule: this.schedule,
     });
 
+    // The door is open and appraise has judged every row through the
+    // shared evaluator. Publish that same met map to the commission
+    // card, replacing the kiln-stage view whose effect rows were PENDING.
+    this.hud.setCommission(this.commission, this.report.met);
+
     if (this.report.destroyed) {
       this.pot.visible = false;
       this.audio.shatter(0.6);
@@ -2826,6 +2876,27 @@ export class Game {
     const unl = this._newUnlocks ?? [];
     const lore = this.commission.lore;
 
+    /* The final Brief rows are rendered straight from r.met — the same
+       map evaluateRequirements() produced and the live kiln card showed.
+       There is no second list of verdicts in the report. */
+    const briefEntries = Object.values(r.met ?? {});
+    const briefCountN = briefEntries.filter((m) => !m.gate).length;
+    const briefMetN = briefEntries.filter((m) => m.ok === true && !m.gate).length;
+    const briefHtml = briefEntries.length ? `
+      <div class="brief-report">
+        <div class="panel-h"><span class="glyph">◈</span> THE BRIEF — ${r.briefOk ? 'EVERY REQUIREMENT MET' : `${briefMetN} OF ${briefCountN} REQUIREMENTS MET`}</div>
+        <ul class="brief-check">
+          ${briefEntries.map((m) => `
+            <li class="${m.ok ? 'met' : 'unmet'}${m.gate ? ' gate' : ''}">
+              <span class="bc-mark">${m.ok ? '✓' : '✕'}</span><span>${m.label}</span>
+            </li>`).join('')}
+        </ul>
+        ${r.destroyed
+          ? '<div class="brief-pay-note">The piece was lost in the kiln — the settlement is zero, whatever the brief rows show.</div>'
+          : r.briefOk ? ''
+            : '<div class="brief-pay-note">Not every requirement was met: the Brief mark and the fee multiplier both come from this same list, so the payment is at the reduced rate.</div>'}
+      </div>` : '';
+
     this.hud.openOverlay(`
       <div class="ov-kicker">${r.destroyed ? 'Opened the kiln' : `Day ${this.save.day - 1} · ${this.commission.from}`}</div>
       <div class="ov-title">${r.destroyed ? 'It did not survive' : (this.fireResult?.title ?? 'Fired')}</div>
@@ -2858,6 +2929,7 @@ export class Game {
           </ul>
         </div>
       </div>
+      ${briefHtml}
       ${(unl.length || (r.accepted && lore)) ? `<div class="lore-row">
         ${unl.length ? `<div class="lore-card"><div class="lc-h">New in the shed</div><p>${unl.join(' · ')}</p></div>` : ''}
         ${(r.accepted && lore) ? `<div class="lore-card"><div class="lc-h">${lore.h}</div><p>${lore.p}</p></div>` : ''}

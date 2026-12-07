@@ -314,8 +314,25 @@ export class HUD {
     ul.innerHTML = '';
     const reqs = describeRequirements(c.require);
     for (const r of reqs) {
-      const ok = met?.[r.key]?.ok;
-      const li = el('li', ok ? 'met' : '', r.label);
+      /* The verdict map comes from the same evaluateRequirements()
+         appraise uses. ok is true (met), false (violated) or null
+         (PENDING — the evidence, usually the kiln, does not exist yet).
+         A missing entry is treated as pending too, so a caller that
+         hands over a partial map can never paint a requirement green
+         it has not judged. */
+      const entry = met?.[r.key];
+      const ok = entry?.ok;
+      const state = ok === true ? 'met' : ok === false ? 'unmet' : 'pending';
+      /* The filled bullet is the met signal (styled in CSS); the two
+         unresolved states get a right-hand word so a pending firing
+         requirement can never read as either a pass or a failure. */
+      const flag = ok === false
+        ? '<span class="req-state no">NOT MET</span>'
+        : ok == null
+          ? '<span class="req-state wait">PENDING</span>'
+          : '';
+      const li = el('li', state, `${r.label}${flag}`);
+      if (state === 'pending') li.title = 'Not decided until the kiln has fired.';
       ul.appendChild(li);
     }
   }

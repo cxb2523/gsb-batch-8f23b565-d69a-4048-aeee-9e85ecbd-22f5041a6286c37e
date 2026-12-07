@@ -290,10 +290,49 @@ html,body{
   display:flex;gap:.6em;align-items:baseline;
   font:400 11.5px/1.4 var(--sans);color:var(--ink-dim);letter-spacing:.02em;
 }
-#com-reqs li::before{content:"\25CB";color:var(--ink-faint);font-size:9px}
+#com-reqs li::before{content:"\25CB";color:var(--ink-faint);font-size:9px;flex:0 0 auto}
 #com-reqs li.met{color:var(--ink)}
 #com-reqs li.met::before{content:"\25CF";color:var(--celadon-deep)}
+/* A judged violation is a red cross, not the same hollow circle as a
+   requirement that has not been decidable yet. */
+#com-reqs li.unmet{color:var(--bad-ink)}
+#com-reqs li.unmet::before{content:"\2715";color:var(--bad);font-size:10px;font-weight:700}
+/* PENDING: the evidence (a schedule, a fired result) does not exist yet.
+   The dotted ring and amber word say "not yet", never "failed". The row
+   keeps the standard ink (--ink-faint fails the 4.5:1 text bar); the
+   warning colour is carried by the glyph mark and the chip. */
+#com-reqs li.pending{color:var(--ink-dim)}
+#com-reqs li.pending::before{content:"\25CC";color:var(--ember-ink);font-size:11px}
 #com-reqs li b{color:var(--ink);font-weight:600}
+#com-reqs li.unmet b{color:var(--bad-ink)}
+.req-state{
+  margin-left:auto;flex:0 0 auto;align-self:center;
+  font:700 8.5px/1 var(--display);letter-spacing:.14em;
+  padding:2px 5px;border-radius:3px;white-space:nowrap;
+}
+.req-state.wait{color:var(--ember-ink);background:rgba(201,138,46,.14)}
+.req-state.no{color:var(--bad-ink);background:rgba(196,80,63,.12)}
+
+/* The Brief checklist in the opened-kiln report: rendered from the same
+   met map the live card used, so the card and the card-in-the-report
+   cannot disagree. */
+.brief-report{margin-top:1.3em;border-top:1px solid var(--line);padding-top:1em}
+.brief-report .panel-h{margin-bottom:.6em}
+.brief-check{list-style:none;display:grid;grid-template-columns:1fr 1fr;gap:.42em 1.1em;margin:0;padding:0}
+.brief-check li{
+  display:flex;gap:.5em;align-items:baseline;
+  font:400 12px/1.4 var(--sans);color:var(--ink-dim);
+}
+.brief-check .bc-mark{flex:0 0 auto;font-weight:800;font-size:11px}
+.brief-check li.met{color:var(--ink)}
+.brief-check li.met .bc-mark{color:var(--celadon-deep)}
+.brief-check li.unmet{color:var(--bad-ink)}
+.brief-check li.unmet .bc-mark{color:var(--bad-ink)}
+.brief-check li.gate{opacity:.85}
+.brief-pay-note{margin-top:.7em;font:600 11.5px/1.5 var(--sans);letter-spacing:.02em;color:var(--ember-ink)}
+@media (max-width:640px){
+  .brief-check{grid-template-columns:1fr}
+}
 
 /* ---------------- gauges ---------------- */
 #gauges{right:calc(var(--pad)*1.4);top:calc(var(--top-h) + var(--pad)*0.6);width:min(266px,24vw)}

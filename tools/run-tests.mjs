@@ -26,9 +26,13 @@ const benches = readdirSync(devDir)
 
 let failed = 0;
 const t0 = Date.now();
+// The column widths to the longest bench name rather than a fixed 12: a
+// descriptive acceptance bench (brief-consistency) is longer and used to
+// glue its name to its pass/FAIL word in the output.
+const nameW = Math.max(12, ...benches.map((b) => b.replace(/\.mjs$/, '').length)) + 1;
 for (const b of benches) {
   const name = b.replace(/\.mjs$/, '');
-  process.stdout.write(`  ${name.padEnd(12)}`);
+  process.stdout.write(`  ${name.padEnd(nameW)}`);
   const r = spawnSync(process.execPath, [join(devDir, b)], { encoding: 'utf8' });
   if (r.status === 0) {
     console.log('pass');
