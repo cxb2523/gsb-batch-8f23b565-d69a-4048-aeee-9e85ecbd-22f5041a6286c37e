@@ -6,7 +6,7 @@ A three.js virtual pet: a robot that hatches from a gift box, with a care loop a
 
 - `npm run dev`: Vite dev server. The root is `src/` and static assets live in `static/`.
 - `npm run build`: builds `dist/`, which is gitignored. It must pass with no warnings.
-- `npm test`: runs `node --test "tests/**/*.test.js"`. The tests cover `PetState` only.
+- `npm test`: runs `node --test "tests/**/*.test.js"` (with module mocks enabled). The tests cover `PetState` and the Bolt Catch life cycle (`Game` + `BoltCatch` against a fake `Experience`, see `tests/helpers/fakeExperience.js`).
 - `#debug` on the URL turns on lil-gui.
 
 ## Architecture rules

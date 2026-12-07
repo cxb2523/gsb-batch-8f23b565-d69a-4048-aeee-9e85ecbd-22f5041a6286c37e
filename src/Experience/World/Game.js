@@ -517,6 +517,10 @@ export default class Game extends EventEmitter
             return
         }
 
+        // One round at a time, and no snack drag carried into it
+        this.destroyBoltCatch()
+        this.cancelDrag()
+
         const view = this.config.miniGame.camera
         this.food.clear()
         this.clearHover()
@@ -604,6 +608,12 @@ export default class Game extends EventEmitter
             }
             this.createBoltCatch()
         }
+        else if(name === 'sleep')
+        {
+            // Bedtime wins: wrap the round up first, then lights out
+            this.exitMiniGame()
+            this.toggleSleep()
+        }
         else if(name === 'playDone' || name === 'quit')
         {
             this.exitMiniGame()
@@ -682,6 +692,7 @@ export default class Game extends EventEmitter
         if(this.sleep === 'awake')
         {
             this.sleep = 'bedtime'
+            this.cancelDrag()
             this.food.clear()
             this.environment.setNight(true, this.config.sleep.lightsDuration)
             this.pet.goTo(this.island.chargingPad.position, 'bed')
@@ -837,6 +848,19 @@ export default class Game extends EventEmitter
         }
     }
 
+    // Drop an active drag without eating: a round, bedtime, death or a reboot can interrupt it
+    cancelDrag()
+    {
+        if(!this.dragging)
+        {
+            return
+        }
+
+        this.dragging = false
+        this.camera.controls.enabled = true
+        this.trigger('cursor', [''])
+    }
+
     updateDrag()
     {
         if(this.pointer.getGroundPoint(this.dropPoint, this.config.food.hoverHeight))
@@ -851,6 +875,14 @@ export default class Game extends EventEmitter
     {
         this.dragging = false
         this.camera.controls.enabled = true
+
+        // The snack may have been cleared from under the drag (round, sleep, death, reboot)
+        if(this.food.state !== 'dragging')
+        {
+            this.trigger('cursor', [''])
+            return
+        }
+
         this.trigger('cursor', ['grab'])
 
         if(this.sleep === 'awake' && this.isFoodInReach())
@@ -977,6 +1009,7 @@ export default class Game extends EventEmitter
             this.environment.setNight(false, 1)
             this.trigger('sleepChange', [false])
         }
+        this.cancelDrag()
         this.food.clear()
         this.pet.die()
         this.sound.play('sad')
@@ -995,6 +1028,17 @@ export default class Game extends EventEmitter
         {
             this.exitMiniGame()
         }
+        this.cancelDrag()
+
+        // A reboot always wakes up to a bright day
+        if(this.sleep !== 'awake')
+        {
+            this.sleep = 'awake'
+            this.petState.setSleeping(false)
+            this.environment.setNight(false, 1)
+            this.trigger('sleepChange', [false])
+        }
+
         this.clearHover()
         this.mess.clearAll()
         this.food.clear()

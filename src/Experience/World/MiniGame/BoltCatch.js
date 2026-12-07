@@ -538,6 +538,9 @@ export default class BoltCatch extends EventEmitter
 
     destroy()
     {
+        // Inert from here on, even if a stray update slips through
+        this.phase = 'done'
+
         this.pointer.off('move.boltCatch')
         this.pointer.off('down.boltCatch')
         this.sizes.off('resize.boltCatch')
