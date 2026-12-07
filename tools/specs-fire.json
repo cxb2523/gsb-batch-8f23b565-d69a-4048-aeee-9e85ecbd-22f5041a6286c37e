@@ -1,0 +1,7 @@
+[
+  { "name": "fire-close", "cam": [4, 8, 46], "aim": [6, 6, 8], "fov": 38, "tau": 11.4, "samples": 16, "shadow": [4, 4, 4, 45] },
+  { "name": "fire-mid", "t": 13, "samples": 16 },
+  { "name": "fire-far", "t": 26, "samples": 12 },
+  { "name": "fire-young", "t": 10.8, "samples": 12 },
+  { "name": "fire-inside", "t": 19.5, "samples": 16 }
+]

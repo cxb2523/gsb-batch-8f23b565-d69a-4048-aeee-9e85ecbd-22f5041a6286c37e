@@ -1,0 +1,6 @@
+[
+  { "name": "m01", "t": 19.0, "samples": 8 }, { "name": "m02", "t": 21.0, "samples": 8 }, { "name": "m03", "t": 22.0, "samples": 8 },
+  { "name": "m04", "t": 31.2, "samples": 8 }, { "name": "m05", "t": 32.2, "samples": 8 }, { "name": "m06", "t": 33.2, "samples": 8 },
+  { "name": "m07", "t": 33.9, "samples": 8 }, { "name": "m08", "t": 34.5, "samples": 8 }, { "name": "m09", "t": 35.0, "samples": 8 },
+  { "name": "m10", "t": 35.5, "samples": 8 }, { "name": "m11", "t": 36.0, "samples": 8 }, { "name": "m12", "t": 36.8, "samples": 8 }
+]

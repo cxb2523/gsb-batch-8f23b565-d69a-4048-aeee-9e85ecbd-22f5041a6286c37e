@@ -1,0 +1,10 @@
+[
+  { "name": "t03-engage", "t": 3, "samples": 12 },
+  { "name": "t10_4-kill", "t": 10.4, "samples": 16 },
+  { "name": "t13-frozen", "t": 13, "samples": 16 },
+  { "name": "t17-break", "t": 17, "samples": 16 },
+  { "name": "t19_5-inside", "t": 19.5, "samples": 16 },
+  { "name": "t22-out", "t": 22, "samples": 16 },
+  { "name": "t26-around", "t": 26, "samples": 16 },
+  { "name": "t40-release", "t": 40, "samples": 16 }
+]

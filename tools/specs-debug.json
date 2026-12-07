@@ -1,0 +1,3 @@
+[
+  { "name": "dbg-assembled", "cam": [4, 8, 46], "aim": [6, 3, 8], "fov": 38, "tau": 9.9, "samples": 6, "shadow": [4, 4, 4, 45] }
+]

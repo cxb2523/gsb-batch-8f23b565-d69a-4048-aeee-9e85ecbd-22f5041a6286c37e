@@ -1,0 +1,7 @@
+[
+  { "name": "fs-whole", "cam": [120, 55, 150], "aim": [0, 0, 0], "fov": 36, "tau": 3, "samples": 12, "shadow": [0, 0, 0, 110] },
+  { "name": "fs-island", "cam": [-8, 34, 52], "aim": [-48, 15, 0], "fov": 34, "tau": 3, "samples": 16, "shadow": [-46, 10, 0, 42] },
+  { "name": "fs-flank", "cam": [-30, 6, 52], "aim": [-52, -1, 15], "fov": 36, "tau": 3, "samples": 16, "shadow": [-52, -2, 14, 32] },
+  { "name": "fs-bow", "cam": [82, 22, 34], "aim": [42, 4, 0], "fov": 40, "tau": 3, "samples": 16, "shadow": [42, 4, 0, 44] },
+  { "name": "fs-break", "cam": [30, 12, 46], "aim": [-16, 0, 0], "fov": 40, "tau": 11.4, "samples": 16, "shadow": [-5, 0, 0, 55] }
+]

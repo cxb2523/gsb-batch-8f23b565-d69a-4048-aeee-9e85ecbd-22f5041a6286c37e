@@ -1,0 +1,11 @@
+{
+  "name": "frozen-battle",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "puppeteer-core": "26.0.0"
+  }
+}

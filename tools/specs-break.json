@@ -1,0 +1,8 @@
+[
+  { "name": "br-15_5", "t": 15.5, "samples": 20 },
+  { "name": "br-17_5", "t": 17.5, "samples": 20 },
+  { "name": "br-19", "t": 19, "samples": 24 },
+  { "name": "br-21", "t": 21, "samples": 24 },
+  { "name": "br-22_5", "t": 22.5, "samples": 16 },
+  { "name": "br-13", "t": 13, "samples": 24 }
+]

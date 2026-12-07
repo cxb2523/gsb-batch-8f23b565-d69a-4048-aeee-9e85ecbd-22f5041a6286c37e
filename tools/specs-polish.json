@@ -1,0 +1,6 @@
+[
+  { "name": "p03", "t": 3, "samples": 24 }, { "name": "p10", "t": 10.4, "samples": 24 }, { "name": "p13", "t": 13, "samples": 24 },
+  { "name": "p175", "t": 17.5, "samples": 24 }, { "name": "p19", "t": 19, "samples": 24 }, { "name": "p21", "t": 21, "samples": 24 },
+  { "name": "p266", "t": 26.6, "samples": 24 }, { "name": "p388", "t": 38.8, "samples": 24 }, { "name": "p406", "t": 40.6, "samples": 24 },
+  { "name": "p42", "t": 42.2, "samples": 24 }, { "name": "p445", "t": 44.5, "samples": 24 }
+]

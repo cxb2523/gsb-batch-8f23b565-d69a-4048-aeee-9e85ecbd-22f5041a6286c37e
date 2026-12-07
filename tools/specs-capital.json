@@ -1,0 +1,6 @@
+[
+  { "name": "cap-whole", "frame": "capital", "cam": [40, 95, -270], "aim": [-150, 0, 0], "fov": 36, "tau": 6.8, "samples": 16, "shadow": [-150, 0, 0, 180] },
+  { "name": "cap-stern", "frame": "capital", "cam": [-430, 100, -170], "aim": [-200, -5, 0], "fov": 38, "tau": 6.8, "samples": 16, "shadow": [-230, 0, 0, 130] },
+  { "name": "cap-gun", "frame": "capital", "cam": [38, 20, -44], "aim": [-60, -2, 4], "fov": 46, "tau": 7.2, "samples": 16, "shadow": [-50, 0, 0, 70] },
+  { "name": "cap-tower", "frame": "capital", "cam": [-130, 66, -92], "aim": [-248, 28, 0], "fov": 38, "tau": 6.8, "samples": 16, "shadow": [-235, 22, 0, 75] }
+]

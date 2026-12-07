@@ -1,0 +1,21 @@
+# Only the source goes in the repo: renders, review pages and downloaded recordings stay local.
+/*
+!/.gitignore
+!/.gitattributes
+!/LICENSE
+!/README.md
+!/package.json
+!/package-lock.json
+!/film/
+!/tools/
+!/sound/
+!/docs/
+
+/sound/*
+!/sound/*.py
+!/sound/*.mjs
+!/sound/events.json
+!/sound/raw/
+
+__pycache__/
+*.pyc

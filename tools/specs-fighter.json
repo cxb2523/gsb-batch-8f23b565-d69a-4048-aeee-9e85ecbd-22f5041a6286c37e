@@ -1,0 +1,5 @@
+[
+  { "name": "ftr-front", "cam": [30, 14, 62], "aim": [34, 11, 46], "fov": 40, "tau": 11.4, "samples": 16, "shadow": [34, 11, 46, 12] },
+  { "name": "ftr-film", "t": 26.6, "samples": 16 },
+  { "name": "ftr-27", "t": 27.3, "samples": 16 }
+]
