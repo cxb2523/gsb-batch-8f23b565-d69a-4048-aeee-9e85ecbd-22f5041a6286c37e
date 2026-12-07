@@ -148,6 +148,14 @@ Object.defineProperty(rune.raycast.World.prototype, "skyTexture", {
 /**
  * Checks whether a cell blocks rays, movement and pathfinding.
  * Any tile collision flags block the entire cell. Out-of-bounds cells block.
+ * A door placed in an otherwise empty cell follows its opening progress:
+ * while openness is below rune.raycast.Door.PASS_THRESHOLD (0.5) the whole cell
+ * is fully blocked; at or above the threshold the cell is passable and behaves
+ * like any ordinary empty cell. Because cast(), trace(), pick(),
+ * hasLineOfSight(), canOccupy(), move() and getPath() all derive their blocking
+ * from this method, the threshold is applied consistently across collision,
+ * queries and navigation. A door that has been removed or disposed is no longer
+ * a child and therefore leaves the cell as a normal empty space immediately.
  *
  * @param {number} column Cell column.
  * @param {number} row Cell row.
@@ -159,9 +167,9 @@ rune.raycast.World.prototype.isBlocked = function(column, row) {
         this.layer.getTileAt(row * this.map['widthInTiles'] + column)['allowCollisions'] !== 0) {
         return true;
     }
-    
+
     var door = this.getDoorAt(column, row);
-    return door != null && !door['isOpen'];
+    return this.m_isDoorBlocking(door);
 };
 
 /**
@@ -736,8 +744,12 @@ rune.raycast.World.prototype.dispose = function() {
 
 /**
  * Casts against visible wall and door surfaces for perspective rendering.
- * Unlike cast(), a partly open door reveals its opening visually; gameplay
- * queries deliberately keep its entire cell blocked until it is fully open.
+ * The grid traversal skips door cells so each door plane can be projected
+ * separately at the leaf's actual openness-driven position and texture offset
+ * (Door.getRayDistance/getTextureOffset). This render path is deliberately not
+ * governed by the 0.5 gameplay pass threshold: a half-open door still renders
+ * the part of its leaf that remains in the doorway, while gameplay queries via
+ * cast()/isBlocked() already treat progress >= 0.5 as passable.
  *
  * @param {number} x Ray origin x.
  * @param {number} y Ray origin y.
@@ -1069,7 +1081,7 @@ rune.raycast.World.prototype.m_castCells = function(x, y, dx, dy, range, output,
     while (distance <= range) {
         if (this.m_isBlockingCell(column, row, ignoreDoors)) {
             var door = this.getDoorAt(column, row);
-            hit.object = door != null && !door['isOpen'] && this.layer.containsCell(column, row) &&
+            hit.object = this.m_isDoorBlocking(door) && this.layer.containsCell(column, row) &&
                 this.layer.getTileAt(row * this.map['widthInTiles'] + column)['allowCollisions'] === 0 ? door : null;
             hit.hit = true;
             hit.distance = distance;
@@ -1107,8 +1119,26 @@ rune.raycast.World.prototype.m_castCells = function(x, y, dx, dy, range, output,
 };
 
 /**
- * Applies the world blocking rule while optionally replacing a door cell with
- * its visual plane. Real walls and custom blockers at open doors stay solid.
+ * Applies the shared door progress rule. A door blocks its whole cell only
+ * while its openness is below the pass threshold; at or above 0.5 the cell is
+ * passable. Null (no door) never blocks through this helper.
+ *
+ * @param {?rune.raycast.Door} door Door occupying the cell, or null.
+ *
+ * @returns {boolean}
+ * @private
+ */
+rune.raycast.World.prototype.m_isDoorBlocking = function(door) {
+    return door != null && door['openness'] < rune.raycast.Door.PASS_THRESHOLD;
+};
+
+/**
+ * Applies the world blocking rule for grid traversal. Gameplay traversal
+ * (ignoreDoors=false) uses isBlocked() unchanged, so the door progress
+ * threshold applies. Render traversal (ignoreDoors=true) skips genuine door
+ * cells in empty wall-layer cells: castView projects each door plane separately
+ * at the leaf's actual position, regardless of the 0.5 gameplay threshold.
+ * Real wall tiles, out-of-map cells and other blockers stay solid.
  *
  * @param {number} column Cell column.
  * @param {number} row Cell row.
@@ -1121,8 +1151,14 @@ rune.raycast.World.prototype.m_isBlockingCell = function(column, row, ignoreDoor
     if (!this.isBlocked(column, row)) {
         return false;
     }
-    
-    var door = ignoreDoors ? this.getDoorAt(column, row) : null;
-    return door == null || door['isOpen'] || !this.layer.containsCell(column, row) ||
-        this.layer.getTileAt(row * this.map['widthInTiles'] + column)['allowCollisions'] !== 0;
+
+    if (ignoreDoors) {
+        var door = this.getDoorAt(column, row);
+        if (door != null && this.layer.containsCell(column, row) &&
+            this.layer.getTileAt(row * this.map['widthInTiles'] + column)['allowCollisions'] === 0) {
+            return false;
+        }
+    }
+
+    return true;
 };

@@ -19,8 +19,12 @@
  * @classdesc
  *
  * A fixed surface sliding toward the positive end of its cell. The normal
- * display update lifecycle advances opening and closing. For simple collision,
- * the entire cell blocks movement and shots until the door is fully open.
+ * display update lifecycle advances the single opening/closing motion. World
+ * collision, rays, picking, sight and movement treat the cell as passable once
+ * openness reaches PASS_THRESHOLD (0.5); below it the whole cell stays fully
+ * blocked. Rendering (World.castView) instead projects the leaf at its actual
+ * openness-driven position and never applies the threshold. Removing or
+ * disposing the door stops its motion and detaches it from the world.
  * Activation, locks and occupancy rules belong to game code.
  */
 rune.raycast.Door = function(column, row, resource, orientation) {
@@ -77,6 +81,25 @@ rune.raycast.Door = function(column, row, resource, orientation) {
      */
     this.m_target = 0;
 
+    /**
+     * The single animation controller owned by this door. Every trigger only
+     * retargets this same controller; a door therefore never runs stacked
+     * animations, even when open/close/toggle is invoked repeatedly within one
+     * frame. The controller owns no timer, callback or World reference.
+     *
+     * @type {rune.raycast.Door.Motion}
+     * @private
+     */
+    this.m_motion = new rune.raycast.Door.Motion(this);
+
+    /**
+     * Whether dispose() has run. A disposed door never advances its motion.
+     *
+     * @type {boolean}
+     * @private
+     */
+    this.m_disposed = false;
+
     //--------------------------------------------------------------------------
     // Super call
     //--------------------------------------------------------------------------
@@ -113,6 +136,112 @@ rune.raycast.Door.VERTICAL = "vertical";
  * @const
  */
 rune.raycast.Door.HORIZONTAL = "horizontal";
+
+/**
+ * Opening progress at and above which World treats the door cell as passable.
+ * Progress is the openness fraction from zero (closed) to one (open):
+ *   openness <  PASS_THRESHOLD -> the entire cell remains fully blocked;
+ *   openness >= PASS_THRESHOLD -> the cell behaves as an ordinary empty cell.
+ * The boundary is inclusive, so exactly half-open is passable. Rendering via
+ * World.castView projects the moving leaf at its actual position and does not
+ * consult this threshold.
+ *
+ * @type {number}
+ * @const
+ */
+rune.raycast.Door.PASS_THRESHOLD = 0.5;
+
+//------------------------------------------------------------------------------
+// Internal motion controller
+//------------------------------------------------------------------------------
+
+/**
+ * Advances the single opening/closing motion of one door.
+ *
+ * A door creates exactly one Motion instance for its lifetime. The trigger
+ * methods (open, close, toggle) only change the door's m_target, so repeated
+ * interaction cannot create additional animations or multiply the step. The
+ * controller is driven from Door.update() through the normal display update
+ * hierarchy and has no timers, registered callbacks or reference to a World.
+ *
+ * @constructor
+ * @param {rune.raycast.Door} door Owner door.
+ *
+ * @class
+ * @package
+ * @ignore
+ */
+rune.raycast.Door.Motion = function(door) {
+
+    /**
+     * The door whose openness this motion advances.
+     *
+     * @type {rune.raycast.Door}
+     * @private
+     */
+    this.m_door = door;
+
+    /**
+     * Whether the motion has been halted by removal or disposal.
+     *
+     * @type {boolean}
+     * @private
+     */
+    this.m_stopped = false;
+};
+
+/**
+ * Halts the motion at the current openness. Progress is preserved; the motion
+ * does not complete toward its target.
+ *
+ * @returns {undefined}
+ * @package
+ * @ignore
+ */
+rune.raycast.Door.Motion.prototype.stop = function() {
+    this.m_stopped = true;
+};
+
+/**
+ * Re-arms the motion after the door is inserted into a display list again.
+ *
+ * @returns {undefined}
+ * @package
+ * @ignore
+ */
+rune.raycast.Door.Motion.prototype.resume = function() {
+    this.m_stopped = false;
+};
+
+/**
+ * Advances openness toward the door target by one elapsed step. Every result
+ * is clamped to the inclusive [0, 1] range, so a large step or repeated
+ * triggering can never push progress past either end. Closing honors the
+ * door's canClose() rule; a false result pauses the closing motion without
+ * changing the target.
+ *
+ * @param {number} step Elapsed time in milliseconds.
+ *
+ * @returns {undefined}
+ * @package
+ * @ignore
+ */
+rune.raycast.Door.Motion.prototype.step = function(step) {
+    var door = this.m_door;
+    if (this.m_stopped || door.m_disposed) {
+        return;
+    }
+
+    var target = door.m_target;
+    if (target === door.m_openness || (target === 0 && !door.canClose())) {
+        return;
+    }
+
+    var distance = Math.max(0, door.speed) * Math.max(0, step) / 1000;
+    door.m_openness = target === 1 ?
+        Math.min(1, door.m_openness + distance) :
+        Math.max(0, door.m_openness - distance);
+};
 
 //------------------------------------------------------------------------------
 // Public getter and setter methods
@@ -151,6 +280,44 @@ Object.defineProperty(rune.raycast.Door.prototype, "isOpen", {
      */
     get : function() {
         return this.m_openness === 1;
+    }
+});
+
+/**
+ * Whether the door has reached the passable progress threshold.
+ *
+ * @member {boolean} passable
+ * @memberof rune.raycast.Door
+ * @instance
+ * @readonly
+ */
+Object.defineProperty(rune.raycast.Door.prototype, "passable", {
+    /**
+     * @this rune.raycast.Door
+     * @ignore
+     */
+    get : function() {
+        return this.m_openness >= rune.raycast.Door.PASS_THRESHOLD;
+    }
+});
+
+/**
+ * Whether the single motion is currently advancing toward its target. A motion
+ * halted by removal or disposal, or already at its target, reports false.
+ *
+ * @member {boolean} animating
+ * @memberof rune.raycast.Door
+ * @instance
+ * @readonly
+ */
+Object.defineProperty(rune.raycast.Door.prototype, "animating", {
+    /**
+     * @this rune.raycast.Door
+     * @ignore
+     */
+    get : function() {
+        return !this.m_motion.m_stopped && !this.m_disposed &&
+            this.m_openness !== this.m_target;
     }
 });
 
@@ -213,12 +380,47 @@ rune.raycast.Door.prototype.update = function(step) {
         throw new RangeError("Door updates require finite speed and elapsed time.");
     }
     rune.display.Graphic.prototype.update.call(this, step);
-    if (this.m_target === this.m_openness || (this.m_target === 0 && !this.canClose())) {
-        return;
-    }
-    var distance = Math.max(0, this.speed) * Math.max(0, step) / 1000;
-    this.m_openness = this.m_target === 1 ?
-        Math.min(1, this.m_openness + distance) : Math.max(0, this.m_openness - distance);
+    this.m_motion.step(step);
+};
+
+/**
+ * Stops the owned motion when the door leaves its parent container. The
+ * container calls fini() before clearing the parent reference, so a door
+ * removed from the World freezes at its current progress instead of continuing
+ * its animation through any retained reference. Re-adding the door runs
+ * init(), which re-arms the same single motion.
+ *
+ * @returns {undefined}
+ * @inheritDoc
+ */
+rune.raycast.Door.prototype.fini = function() {
+    this.m_motion.stop();
+    rune.display.DisplayObject.prototype.fini.call(this);
+};
+
+/**
+ * Re-arms the single motion after the door is inserted into a display list.
+ *
+ * @returns {undefined}
+ * @inheritDoc
+ */
+rune.raycast.Door.prototype.init = function() {
+    this.m_motion.resume();
+};
+
+/**
+ * Stops the motion and marks the door disposed before running the normal
+ * display disposal chain. Disposal removes the door from its parent (and thus
+ * from the World's child list), after which the door cell is immediately an
+ * ordinary empty cell. The door and its motion never hold a World reference.
+ *
+ * @returns {undefined}
+ * @inheritDoc
+ */
+rune.raycast.Door.prototype.dispose = function() {
+    this.m_motion.stop();
+    this.m_disposed = true;
+    rune.display.Graphic.prototype.dispose.call(this);
 };
 
 //------------------------------------------------------------------------------

@@ -18,6 +18,7 @@
   "main": "",
   "scripts": {
     "test": "electron ./bin-debug/bootstrap.js",
+    "acceptance": "node test/run-acceptance.cjs",
     "start": "electron ./bin/bootstrap.js"
   },
   "author": "Henrik Andersen <henrik@vectorpanic.com> (http://www.vectorpanic.com)",
