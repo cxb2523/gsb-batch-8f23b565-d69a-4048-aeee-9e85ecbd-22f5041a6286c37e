@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+	<meta charset="utf-8">
+	<title>Sliding Puzzle Game</title>
+	<meta name="description" content="Load a custom image and use it in a simple sliding puzzle game.">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+
+	<link rel="stylesheet" href="example.css">
+	<script src="../dist/b8.js"></script>
+
+	<script>
+
+		// Full image.
+		let fullImg;
+		// Size of a puzzle piece.
+		const PIECE_WIDTH = 64, PIECE_HEIGHT = 42;
+		// How many rows and columns of puzzle pieces.
+		const GRID_ROWS = 4, GRID_COLS = 4;
+		// Puzzle offset, to keep it centered.
+		const OFFSET_X = ( ( b8.CONFIG.SCREEN_COLS * b8.CONFIG.CHR_WIDTH ) - ( PIECE_WIDTH * GRID_COLS ) ) / 2;
+		const OFFSET_Y = 24;
+		// Border width.
+		const BORDER_WIDTH = 3;
+		// The current puzzle layout. -1 is the empty cell.
+		let pieces = [
+			[ 4, 0, 1, 3, ],
+			[ 8, 6, 2, 7, ],
+			[ 5, 13, 9, 11, ],
+			[ -1, 12, 10, 14, ]
+		];
+		// Current row/column.
+		let curRow = 0, curCol = 0;
+
+		async function main() {
+			b8.color( 7, 0 );
+			b8.cls();
+			b8.locate( 1, 1 );
+			b8.print( "Loading..." );
+			fullImg = await b8.Async.loadImage( "assets/colmar.png" );
+			while ( true ) {
+				drawBoard();
+				await processInput();
+			}
+		}
+
+		function drawBoard() {
+			b8.cls();
+
+			let currentTile = [];
+
+			// Draw each piece.
+			for ( let i = 0; i < GRID_ROWS; i++ ) {
+				for ( let j = 0; j < GRID_COLS; j++ ) {
+					const pieceNumber = pieces[ i ][ j ];
+					drawPiece(
+						pieceNumber,
+						j * PIECE_WIDTH, i * PIECE_HEIGHT
+					);
+
+					if ( i === curRow && j === curCol ) {
+						currentTile = [ j, i ];
+					}
+				}
+			}
+
+			b8.color( 10 );
+			b8.drawRect(
+				( currentTile[ 0 ] * PIECE_WIDTH ) + OFFSET_X,
+				( currentTile[ 1 ] * PIECE_HEIGHT ) + OFFSET_Y,
+				PIECE_WIDTH, PIECE_HEIGHT,
+				BORDER_WIDTH
+			);
+
+			b8.locate( 1, 22 );
+			if ( hasWon() ) {
+				b8.color( 12, 0 );
+				b8.printCentered( "* YOU WON! CONGRATULATIONS! *", b8.CONFIG.SCREEN_COLS - 2 );
+			} else {
+				b8.color( 7, 0 );
+				b8.printCentered( "Arrows: Select\n\nEnter: Slide", b8.CONFIG.SCREEN_COLS - 2 );
+			}
+		}
+
+		function drawPiece( pieceNumber, x, y, isCurrent ) {
+
+			// The piece number tells us what part of the image to draw.
+			const row = Math.floor( pieceNumber / GRID_COLS );
+			const col = pieceNumber % GRID_COLS;
+
+			// Draw the rectangular part of the image that corresponds to
+			// the piece.
+			b8.drawImageRect(
+				x + OFFSET_X, y + OFFSET_Y,
+				fullImg,
+				col * PIECE_WIDTH,
+				row * PIECE_HEIGHT,
+				PIECE_WIDTH, PIECE_HEIGHT
+			);
+
+			// Draw a border around the selected tile.
+			b8.color( 0 );
+			b8.drawRect(
+				x + OFFSET_X, y + OFFSET_Y,
+				PIECE_WIDTH, PIECE_HEIGHT,
+				BORDER_WIDTH
+			);
+
+		}
+
+		async function processInput() {
+			const k = await b8.Async.key();
+			// If the player pressed an arrow key, move cursor.
+			if ( k.includes( "ArrowDown" ) ) curRow = ( curRow + 1 ) % GRID_ROWS;
+			if ( k.includes( "ArrowUp" ) ) curRow = ( curRow - 1 + GRID_ROWS ) % GRID_ROWS;
+			if ( k.includes( "ArrowLeft" ) ) curCol = ( curCol - 1 + GRID_COLS ) % GRID_COLS;
+			if ( k.includes( "ArrowRight" ) ) curCol = ( curCol + 1 ) % GRID_COLS;
+			// If player pressed Enter or the A button, swap the piece
+			// if it's adjacent to an empty space.
+			if ( k.includes( "Enter" ) || k.includes( "ButtonA" ) ) swapCurPiece();
+		}
+
+		function swapCurPiece() {
+			const neighborDirs =
+				[ { c: -1, r: 0 }, { c: 1, r: 0 }, { c: 0, r: -1 }, { c: 0, r: 1 } ];
+			for ( const dir of neighborDirs ) {
+				const newRow = curRow + dir.r;
+				const newCol = curCol + dir.c;
+				if ( newRow >= 0 && newRow < GRID_ROWS && newCol >= 0 &&
+					newCol < GRID_COLS && pieces[ newRow ][ newCol ] === -1 ) {
+					// Swap it with the empty space.
+					pieces[ newRow ][ newCol ] = pieces[ curRow ][ curCol ];
+					pieces[ curRow ][ curCol ] = -1;
+					return;
+				}
+			}
+		}
+
+		function hasWon() {
+			// We have won if all pieces are in 0, 1, 2, 3, ... order,
+			// except the last cell which should be -1.
+			const flat = pieces.flat();
+			for ( let i = 0; i < GRID_ROWS * GRID_COLS - 1; i++ ) {
+				if ( flat[ i ] !== i ) return false;
+			}
+			return true;
+		}
+
+		window.addEventListener( "load", () => b8.init( main ) );
+	</script>
+</head>
+
+<body>
+</body>
+
+</html>
