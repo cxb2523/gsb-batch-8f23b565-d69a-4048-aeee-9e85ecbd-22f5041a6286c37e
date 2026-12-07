@@ -1,0 +1,11 @@
+import { replaceStrings, build } from "../parser.js";
+import standardFrag from "../shaders/pipeline/standard.frag.js";
+import standardVert from "../shaders/pipeline/standard.vert.js";
+const ctx = { capabilities: { isWebGL2: true } };
+const options = { ambientLights: [], directionalLights: [{castShadow:true},{castShadow:false}], pointLights: [], spotLights: [{castShadow:true,shadowIntensity:0}], areaLights: [] };
+const frag = replaceStrings(build(ctx, standardFrag), options);
+console.log("FRAG NUM_ tokens:", [...new Set(frag.match(/NUM_[A-Z_]+/g) || [])]);
+console.log("FRAG [0] contexts:");
+frag.split("\n").forEach((l,i)=>{ if (/\[\s*0\s*\]/.test(l)) console.log("  ", l.trim()); });
+const vert = replaceStrings(build(ctx, standardVert, ["USE_SKIN"]), options);
+console.log("VERT NUM_ tokens:", [...new Set(vert.match(/NUM_[A-Z_]+/g) || [])]);

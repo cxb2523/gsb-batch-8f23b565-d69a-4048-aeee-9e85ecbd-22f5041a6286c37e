@@ -16,6 +16,7 @@ struct AreaLight {
   mat4 projectionMatrix;
   mat4 viewMatrix;
   bool castShadows;
+  float shadowIntensity;
   float near;
   float far;
   float bias;
@@ -627,27 +628,7 @@ vec3 LTC_Evaluate(
     return Lo_i;
 }
 
-void EvaluateAreaLight(inout PBRData data, AreaLight light, sampler2D shadowMap, float ao) {
-  vec4 lightViewPosition = light.viewMatrix * vec4(vPositionWorld, 1.0); // TODO: move in the vertex shader
-  float lightDistView = -lightViewPosition.z;
-  vec4 lightDeviceCoordsPosition = light.projectionMatrix * lightViewPosition;
-  vec3 lightDeviceCoordsPositionNormalized = lightDeviceCoordsPosition.xyz / lightDeviceCoordsPosition.w;
-  vec2 lightUV = lightDeviceCoordsPositionNormalized.xy * 0.5 + 0.5;
-
-  float illuminated = bool(light.castShadows)
-    ? getShadow(
-        shadowMap,
-        light.shadowMapSize,
-        lightUV,
-        lightDistView - light.bias,
-        light.near,
-        light.far,
-        lightDeviceCoordsPositionNormalized.z,
-        light.radiusUV,
-        false
-      )
-    : 1.0;
-
+void EvaluateAreaLightShading(inout PBRData data, AreaLight light, float ao, float illuminated) {
   if (illuminated > 0.0) {
     vec3 pos = data.positionWorld;
     vec3 N = data.normalWorld;
@@ -713,6 +694,42 @@ void EvaluateAreaLight(inout PBRData data, AreaLight light, sampler2D shadowMap,
     data.directColor += illuminated * ao * lightColor * data.baseColor * diff;
     data.indirectSpecular += illuminated * ao * lightColor * spec;
   }
+}
+
+// No-shadow overload: selected by the loop unroller when the light casts no
+// shadow (or shadowIntensity == 0), so no shadow map sampler is referenced.
+void EvaluateAreaLight(inout PBRData data, AreaLight light, float ao) {
+  EvaluateAreaLightShading(data, light, ao, 1.0);
+}
+
+void EvaluateAreaLight(inout PBRData data, AreaLight light, sampler2D shadowMap, float ao) {
+  vec4 lightViewPosition = light.viewMatrix * vec4(vPositionWorld, 1.0); // TODO: move in the vertex shader
+  float lightDistView = -lightViewPosition.z;
+  vec4 lightDeviceCoordsPosition = light.projectionMatrix * lightViewPosition;
+  vec3 lightDeviceCoordsPositionNormalized = lightDeviceCoordsPosition.xyz / lightDeviceCoordsPosition.w;
+  vec2 lightUV = lightDeviceCoordsPositionNormalized.xy * 0.5 + 0.5;
+
+  // shadowIntensity == 0 never reaches here (no-shadow overload is emitted);
+  // values between 0 and 1 blend between fully lit and the shadow result.
+  float illuminated = bool(light.castShadows)
+    ? mix(
+        1.0,
+        getShadow(
+          shadowMap,
+          light.shadowMapSize,
+          lightUV,
+          lightDistView - light.bias,
+          light.near,
+          light.far,
+          lightDeviceCoordsPositionNormalized.z,
+          light.radiusUV,
+          false
+        ),
+        light.shadowIntensity
+      )
+    : 1.0;
+
+  EvaluateAreaLightShading(data, light, ao, illuminated);
 }
 #endif
 `;

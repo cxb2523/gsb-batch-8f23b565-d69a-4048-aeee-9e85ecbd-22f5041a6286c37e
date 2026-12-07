@@ -129,12 +129,18 @@ void main() {
 
 #define HOOK_VERT_BEFORE_TRANSFORM
 
-#ifdef USE_DISPLACEMENT_TEXTURE
-  float h = texture2D(uDisplacementTexture, aTexCoord0).r;
-  position.xyz += uDisplacement * h * normal;
-#endif
+  // Transform order is fixed and identical for every feature combination:
+  // 1. displacement texture (object space, before any instance/skin transform)
+  // 2. instanced scale, then rotation, then offset (object space)
+  // 3. skinning (joint matrices, applied to the instanced object-space vertex)
+  // 4. uModelMatrix (object space to world space)
+  // This keeps instancing + skinning + displacement deterministic instead of
+  // having two divergent code paths depending on USE_SKIN.
+  #ifdef USE_DISPLACEMENT_TEXTURE
+    float h = texture2D(uDisplacementTexture, aTexCoord0).r;
+    position.xyz += uDisplacement * h * normal;
+  #endif
 
-#ifndef USE_SKIN
   #ifdef USE_INSTANCED_SCALE
     position.xyz *= scale;
   #endif
@@ -142,7 +148,6 @@ void main() {
   #ifdef USE_INSTANCED_ROTATION
     mat4 rotationMat = quatToMat4(rotation);
     position = rotationMat * position;
-
     normal = vec3(rotationMat * vec4(normal, 0.0));
   #endif
 
@@ -150,42 +155,28 @@ void main() {
     position.xyz += offset;
   #endif
 
+  #ifdef USE_SKIN
+    mat4 skinMat =
+      aWeight.x * uJointMat[int(aJoint.x)] +
+      aWeight.y * uJointMat[int(aJoint.y)] +
+      aWeight.z * uJointMat[int(aJoint.z)] +
+      aWeight.w * uJointMat[int(aJoint.w)];
+
+    position = skinMat * position;
+    normal = vec3(skinMat * vec4(normal, 0.0));
+
+    #ifdef USE_TANGENTS
+      tangent = skinMat * vec4(tangent.xyz, 0.0);
+    #endif
+  #endif
+
   vec4 positionWorld = uModelMatrix * position;
-  vNormalView = uNormalMatrix * normal;
-#else
-  vec4 positionWorld = uModelMatrix * position;
 
-  mat4 skinMat =
-    aWeight.x * uJointMat[int(aJoint.x)] +
-    aWeight.y * uJointMat[int(aJoint.y)] +
-    aWeight.z * uJointMat[int(aJoint.z)] +
-    aWeight.w * uJointMat[int(aJoint.w)];
-
-  normal = vec3(skinMat * vec4(normal, 0.0));
-
-  positionWorld = skinMat * position;
-
-  #ifdef USE_INSTANCED_SCALE
-    positionWorld.xyz *= scale;
+  #ifdef USE_SKIN
+    vNormalView = vec3(uViewMatrix * vec4(normal, 0.0));
+  #else
+    vNormalView = uNormalMatrix * normal;
   #endif
-
-  #ifdef USE_INSTANCED_ROTATION
-    mat4 rotationMat = quatToMat4(rotation);
-    positionWorld = rotationMat * positionWorld;
-
-    normal = vec3(rotationMat * vec4(normal, 0.0));
-  #endif
-
-  #ifdef USE_INSTANCED_OFFSET
-    positionWorld.xyz += offset;
-  #endif
-
-  #ifdef USE_TANGENTS
-    tangent = skinMat * vec4(tangent.xyz, 0.0);
-  #endif
-
-  vNormalView = vec3(uViewMatrix * vec4(normal, 0.0));
-#endif
 
 #if defined(USE_VERTEX_COLORS) && defined(USE_INSTANCED_COLOR)
   vColor = vertexColor * color;

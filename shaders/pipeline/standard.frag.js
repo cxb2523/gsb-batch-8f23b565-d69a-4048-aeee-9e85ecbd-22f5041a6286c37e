@@ -286,25 +286,41 @@ void main() {
     #if NUM_DIRECTIONAL_LIGHTS > 0
       #pragma unroll_loop
       for (int i = 0; i < NUM_DIRECTIONAL_LIGHTS; i++) {
-        EvaluateDirectionalLight(data, uDirectionalLights[i], uDirectionalLightShadowMaps[i]);
+        #ifdef LIGHT_0_CASTS_SHADOW
+          EvaluateDirectionalLight(data, uDirectionalLights[i], uDirectionalLightShadowMaps[i]);
+        #else
+          EvaluateDirectionalLight(data, uDirectionalLights[i]);
+        #endif
       }
     #endif
     #if NUM_POINT_LIGHTS > 0
       #pragma unroll_loop
       for (int i = 0; i < NUM_POINT_LIGHTS; i++) {
-        EvaluatePointLight(data, uPointLights[i], uPointLightShadowMaps[i]);
+        #ifdef LIGHT_0_CASTS_SHADOW
+          EvaluatePointLight(data, uPointLights[i], uPointLightShadowMaps[i]);
+        #else
+          EvaluatePointLight(data, uPointLights[i]);
+        #endif
       }
     #endif
     #if NUM_SPOT_LIGHTS > 0
       #pragma unroll_loop
       for (int i = 0; i < NUM_SPOT_LIGHTS; i++) {
-        EvaluateSpotLight(data, uSpotLights[i], uSpotLightShadowMaps[i]);
+        #ifdef LIGHT_0_CASTS_SHADOW
+          EvaluateSpotLight(data, uSpotLights[i], uSpotLightShadowMaps[i]);
+        #else
+          EvaluateSpotLight(data, uSpotLights[i]);
+        #endif
       }
     #endif
     #if NUM_AREA_LIGHTS > 0
       #pragma unroll_loop
       for (int i = 0; i < NUM_AREA_LIGHTS; i++) {
-        EvaluateAreaLight(data, uAreaLights[i], uAreaLightShadowMaps[i], data.ao);
+        #ifdef LIGHT_0_CASTS_SHADOW
+          EvaluateAreaLight(data, uAreaLights[i], uAreaLightShadowMaps[i], data.ao);
+        #else
+          EvaluateAreaLight(data, uAreaLights[i], data.ao);
+        #endif
       }
     #endif
 

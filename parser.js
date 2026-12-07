@@ -4,6 +4,46 @@
 export const GLSL3 = "#version 300 es";
 
 /**
+ * Light categories handled by the loop unroller, in declaration order.
+ * Each entry maps an `replaceStrings` option key to its GLSL count token and
+ * the uniform arrays it references.
+ *
+ * @type {{option: string, token: string, lights: string, shadowMaps: string}[]}
+ */
+const LIGHT_CATEGORIES = [
+  {
+    option: "ambientLights",
+    token: "NUM_AMBIENT_LIGHTS",
+    lights: "uAmbientLights",
+    shadowMaps: null,
+  },
+  {
+    option: "directionalLights",
+    token: "NUM_DIRECTIONAL_LIGHTS",
+    lights: "uDirectionalLights",
+    shadowMaps: "uDirectionalLightShadowMaps",
+  },
+  {
+    option: "pointLights",
+    token: "NUM_POINT_LIGHTS",
+    lights: "uPointLights",
+    shadowMaps: "uPointLightShadowMaps",
+  },
+  {
+    option: "spotLights",
+    token: "NUM_SPOT_LIGHTS",
+    lights: "uSpotLights",
+    shadowMaps: "uSpotLightShadowMaps",
+  },
+  {
+    option: "areaLights",
+    token: "NUM_AREA_LIGHTS",
+    lights: "uAreaLights",
+    shadowMaps: "uAreaLightShadowMaps",
+  },
+];
+
+/**
  * Format an object of extension names as key and extension behaviosr
  * (enable/require/warn/disable) as value
  *
@@ -81,7 +121,8 @@ export function patchES300(src, stage = "vertex") {
         return trimmedLine.startsWith("precision ")
           ? trimmedLine.replace(
               /;/,
-              `;\nlayout (location = 0) out vec4 outColor;
+              `;
+layout (location = 0) out vec4 outColor;
 layout (location = 1) out vec4 outNormal;
 layout (location = 2) out vec4 outEmissive;`,
             )
@@ -106,35 +147,569 @@ layout (location = 2) out vec4 outEmissive;`,
 }
 
 /**
- * Unroll loops (looped preceded by "#pragma unroll_loop") for lights and
- * replace their constant iterators
+ * Normalize a light option into an array of descriptors.
  *
- * @param {string} src
- * @param {object} options
- * @returns {string}
+ * Accepted inputs:
+ * - a number N: N default lights that cast a shadow with full intensity
+ * - an array: entries may be plain numbers (counts) or descriptors such as
+ *   `{ castShadow: true, shadowIntensity: 1 }`
+ * - undefined / null: no lights
+ *
+ * A light casts a shadow only when `castShadow` is truthy and
+ * `shadowIntensity` is not explicitly 0.
+ *
+ * @param {number | Array<object | number> | undefined | null} value
+ * @returns {{castShadow: boolean, shadowIntensity: number}[]}
  */
-export function replaceStrings(src, options) {
-  // Unroll loop
-  const unrollLoopPattern =
-    /#pragma unroll_loop[\s]+?for \(int i = (\d+); i < (\d+|\D+); i\+\+\) \{([\s\S]+?)(?=\})\}/g;
+function normalizeLightOption(value) {
+  if (value === undefined || value === null) return [];
 
-  src = src.replace(unrollLoopPattern, (match, start, end, snippet) => {
-    let unroll = "";
+  if (typeof value === "number") {
+    return Array.from({ length: value }, () => ({
+      castShadow: true,
+      shadowIntensity: 1,
+    }));
+  }
 
-    // Replace lights number
-    end = end
-      .replace(/NUM_AMBIENT_LIGHTS/g, options.ambientLights.length || 0)
-      .replace(/NUM_DIRECTIONAL_LIGHTS/g, options.directionalLights.length || 0)
-      .replace(/NUM_POINT_LIGHTS/g, options.pointLights.length || 0)
-      .replace(/NUM_SPOT_LIGHTS/g, options.spotLights.length || 0)
-      .replace(/NUM_AREA_LIGHTS/g, options.areaLights.length || 0);
+  if (!Array.isArray(value)) return [];
 
-    for (let i = Number.parseInt(start); i < Number.parseInt(end); i++) {
-      unroll += snippet.replace(/\[i\]/g, `[${i}]`);
+  return value.map((entry) => {
+    if (typeof entry === "number") {
+      // A numeric entry is treated as a count of default shadow-casting lights
+      return { castShadow: true, shadowIntensity: 1 };
     }
 
-    return unroll;
+    const descriptor = entry ?? {};
+    const castShadow = Boolean(descriptor.castShadow);
+    // Default to full intensity whenever the property is missing so existing
+    // light payloads keep their previous (fully shadowed) behaviour.
+    const shadowIntensity =
+      descriptor.shadowIntensity === undefined
+        ? 1
+        : Number(descriptor.shadowIntensity);
+
+    return { castShadow, shadowIntensity };
   });
+}
+
+/**
+ * Whether a normalized light descriptor produces a shadow map lookup.
+ *
+ * @param {{castShadow: boolean, shadowIntensity: number}} light
+ * @returns {boolean}
+ */
+function lightCastsShadow(light) {
+  return light.castShadow && light.shadowIntensity !== 0;
+}
+
+/**
+ * Evaluate a constant GLSL preprocessor expression against a table of known
+ * integer identifiers. Supports `defined(X)`, the operators used by the
+ * shader chunks (`!`, `&&`, `||`, comparison and arithmetic) and parentheses.
+ * Identifiers missing from the table resolve to `0`, matching the GLSL
+ * behaviour for undefined macros.
+ *
+ * @param {string} expression
+ * @param {Record<string, number>} symbols
+ * @returns {boolean}
+ */
+function evaluatePreprocessorExpression(expression, symbols) {
+  const tokens = expression
+    .replace(/defined\s*\(\s*([A-Za-z_]\w*)\s*\)/g, (_match, name) =>
+      symbols[name] !== undefined && symbols[name] !== 0 ? "1" : "0",
+    )
+    .replace(/([A-Za-z_]\w*)/g, (name) =>
+      symbols[name] === undefined ? "0" : String(symbols[name]),
+    )
+    .match(
+      /\s*(\d+(?:\.\d+)?|[()!<>]=?|==|!=|&&|\|\||[+\-*/%])\s*/g,
+    )
+    ?.map((token) => token.trim())
+    .filter(Boolean) ?? [];
+
+  let position = 0;
+
+  function parseExpression() {
+    let left = parseLogicalOr();
+    return left;
+  }
+
+  function parseLogicalOr() {
+    let left = parseLogicalAnd();
+    while (tokens[position] === "||") {
+      position++;
+      const right = parseLogicalAnd();
+      left = left || right;
+    }
+    return left;
+  }
+
+  function parseLogicalAnd() {
+    let left = parseEquality();
+    while (tokens[position] === "&&") {
+      position++;
+      const right = parseEquality();
+      left = left && right;
+    }
+    return left;
+  }
+
+  function parseEquality() {
+    let left = parseRelational();
+    while (tokens[position] === "==" || tokens[position] === "!=") {
+      const operator = tokens[position];
+      position++;
+      const right = parseRelational();
+      left = operator === "==" ? left === right : left !== right;
+    }
+    return left;
+  }
+
+  function parseRelational() {
+    let left = parseAdditive();
+    while (["<", ">", "<=", ">="].includes(tokens[position])) {
+      const operator = tokens[position];
+      position++;
+      const right = parseAdditive();
+      left =
+        operator === "<"
+          ? left < right
+          : operator === ">"
+            ? left > right
+            : operator === "<="
+              ? left <= right
+              : left >= right;
+    }
+    return left;
+  }
+
+  function parseAdditive() {
+    let left = parseMultiplicative();
+    while (tokens[position] === "+" || tokens[position] === "-") {
+      const operator = tokens[position];
+      position++;
+      const right = parseMultiplicative();
+      left = operator === "+" ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseMultiplicative() {
+    let left = parseUnary();
+    while (["*", "/", "%"].includes(tokens[position])) {
+      const operator = tokens[position];
+      position++;
+      const right = parseUnary();
+      left =
+        operator === "*"
+          ? left * right
+          : operator === "/"
+            ? left / right
+            : left % right;
+    }
+    return left;
+  }
+
+  function parseUnary() {
+    if (tokens[position] === "!") {
+      position++;
+      return !parseUnary();
+    }
+    if (tokens[position] === "-") {
+      position++;
+      return -parseUnary();
+    }
+    if (tokens[position] === "+") {
+      position++;
+      return parseUnary();
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary() {
+    const token = tokens[position];
+    if (token === "(") {
+      position++;
+      const value = parseLogicalOr();
+      if (tokens[position] === ")") position++;
+      return value;
+    }
+    position++;
+    return Number.parseFloat(token);
+  }
+
+  return Boolean(parseExpression());
+}
+
+/**
+ * Resolve preprocessor conditional blocks inside an unrolled loop body for a
+ * single light index. Only the per-light marker (`LIGHT_0_CASTS_SHADOW`) and
+ * the provided symbols are evaluated; blocks guarded by anything else are
+ * kept untouched.
+ *
+ * @param {string} source
+ * @param {number} lightIndex
+ * @param {Record<string, number>} symbols
+ * @returns {string}
+ */
+function resolveLightConditionals(source, lightIndex, symbols) {
+  // Loop bodies carry a fixed LIGHT_0_CASTS_SHADOW marker; rebind it to the
+  // concrete per-index symbol before evaluating the directives. Only
+  // conditionals that mention the marker are resolved here — any other
+  // preprocessor block in the body is passed through untouched (with balanced
+  // directives) for later stages / the GLSL compiler.
+  const marker = "LIGHT_0_CASTS_SHADOW";
+  const indexSymbol = `LIGHT_${lightIndex}_CASTS_SHADOW`;
+  const lines = source.split("\n");
+  /**
+   * @type {{
+   *   markerBlock: boolean,
+   *   parentActive: boolean,
+   *   branchTaken: boolean,
+   *   active: boolean
+   * }[]}
+   */
+  const stack = [];
+  /** @type {string[]} */
+  const output = [];
+
+  const isActive = () => stack.every((level) => level.active);
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const mentionsMarker = line.includes(marker);
+
+    if (
+      trimmed.startsWith("#if ") ||
+      trimmed.startsWith("#ifdef") ||
+      trimmed.startsWith("#ifndef")
+    ) {
+      if (!mentionsMarker) {
+        // Unrelated conditional: keep verbatim and treat it as transparent so
+        // nested marker blocks (and the matching #endif) still work.
+        output.push(line);
+        stack.push({
+          markerBlock: false,
+          parentActive: true,
+          branchTaken: true,
+          active: true,
+        });
+        continue;
+      }
+
+      let keep;
+      if (trimmed.startsWith("#ifdef") || trimmed.startsWith("#ifndef")) {
+        const name = trimmed
+          .split(/\s+/)[1]
+          .replace(marker, indexSymbol);
+        const defined = symbols[name] !== undefined && symbols[name] !== 0;
+        keep = trimmed.startsWith("#ifdef") ? defined : !defined;
+      } else {
+        const expression = trimmed
+          .slice(3)
+          .trim()
+          .replaceAll(marker, indexSymbol);
+        keep = evaluatePreprocessorExpression(expression, symbols);
+      }
+
+      const parentActive = isActive();
+      stack.push({
+        markerBlock: true,
+        parentActive,
+        branchTaken: keep,
+        active: parentActive && keep,
+      });
+      continue;
+    }
+
+    if (trimmed.startsWith("#else") || trimmed.startsWith("#elif")) {
+      const level = stack[stack.length - 1];
+      if (!level.markerBlock) {
+        output.push(line);
+        continue;
+      }
+      // Marker blocks emitted by the shader templates only use plain
+      // #ifdef/#ifndef + #else: the else branch is taken exactly when the
+      // opening branch was not.
+      const keep = !level.branchTaken;
+      level.branchTaken = level.branchTaken || keep;
+      level.active = level.parentActive && keep;
+      continue;
+    }
+
+    if (trimmed.startsWith("#endif")) {
+      const level = stack.pop();
+      if (!level.markerBlock) output.push(line);
+      continue;
+    }
+
+    if (isActive()) output.push(line);
+  }
+
+  return output.join("\n");
+}
+
+/**
+ * Remove `#if`/`#ifdef`/`#ifndef` blocks whose condition evaluates to a
+ * constant false against the given symbol table, and unwrap the kept blocks.
+ * Conditions that cannot be fully resolved (unknown identifiers) are left in
+ * place for the GLSL compiler to handle.
+ *
+ * @param {string} source
+ * @param {Record<string, number>} symbols
+ * @returns {string}
+ */
+function eliminateDeadBlocks(source, symbols) {
+  const lines = source.split("\n");
+  /**
+   * @type {{
+   *   resolvable: boolean,
+   *   parentActive: boolean,
+   *   branchTaken: boolean,
+   *   active: boolean
+   * }[]}
+   */
+  const stack = [];
+  /** @type {string[]} */
+  const output = [];
+
+  // A line is visible only when every enclosing block is either unresolvable
+  // (kept verbatim for the GLSL compiler) or currently on a taken branch.
+  const isActive = () => stack.every((level) => level.active);
+
+  const evaluateCondition = (trimmed) => {
+    if (trimmed.startsWith("#ifdef") || trimmed.startsWith("#ifndef")) {
+      const name = trimmed.split(/\s+/)[1];
+      const defined = symbols[name] !== undefined && symbols[name] !== 0;
+      return {
+        resolvable: true,
+        keep: trimmed.startsWith("#ifdef") ? defined : !defined,
+      };
+    }
+
+    const expression = trimmed.slice(3).trim();
+    const unknownIdentifier = expression
+      .replace(/defined\s*\(\s*[A-Za-z_]\w*\s*\)/g, "")
+      .match(/[A-Za-z_]\w*/);
+    return {
+      resolvable: !unknownIdentifier,
+      keep: evaluatePreprocessorExpression(expression, symbols),
+    };
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+
+    if (
+      trimmed.startsWith("#if ") ||
+      trimmed.startsWith("#ifdef") ||
+      trimmed.startsWith("#ifndef")
+    ) {
+      const { resolvable, keep } = evaluateCondition(trimmed);
+      const parentActive = isActive();
+      stack.push({
+        resolvable,
+        parentActive,
+        branchTaken: keep,
+        // Unresolvable blocks are kept verbatim (their condition is left for
+        // the GLSL compiler to decide), so treat them as active.
+        active: !resolvable || (parentActive && keep),
+      });
+
+      if (!resolvable) output.push(line);
+      continue;
+    }
+
+    if (trimmed.startsWith("#else") || trimmed.startsWith("#elif")) {
+      const level = stack[stack.length - 1];
+
+      if (!level.resolvable) {
+        output.push(line);
+        continue;
+      }
+
+      let keep;
+      if (trimmed === "#else") {
+        // Plain #else is the negation of the opening branch.
+        keep = !level.branchTaken;
+      } else {
+        const { resolvable, keep: branchKeep } = evaluateCondition(
+          `#if ${trimmed.slice(5).trim()}`,
+        );
+        if (!resolvable) {
+          // Bail out safely: hand the whole remaining block to the compiler.
+          level.resolvable = false;
+          level.active = true;
+          output.push(line);
+          continue;
+        }
+        // Only one branch of an #if/#elif chain may be active.
+        keep = !level.branchTaken && branchKeep;
+      }
+
+      if (keep) level.branchTaken = true;
+      level.active = level.parentActive && keep;
+      continue;
+    }
+
+    if (trimmed.startsWith("#endif")) {
+      const level = stack.pop();
+      if (!level.resolvable) output.push(line);
+      continue;
+    }
+
+    if (isActive()) output.push(line);
+  }
+
+  return output.join("\n");
+}
+
+/**
+ * Find the matching closing brace for an opening brace at `startIndex`,
+ * ignoring braces inside GLSL comments and string literals.
+ *
+ * @param {string} source
+ * @param {number} startIndex index of the opening brace
+ * @returns {number} index of the matching closing brace
+ */
+function findMatchingBrace(source, startIndex) {
+  let depth = 0;
+
+  for (let index = startIndex; index < source.length; index++) {
+    const char = source[index];
+
+    if (char === "{") depth++;
+    else if (char === "}") {
+      depth--;
+      if (depth === 0) return index;
+    }
+  }
+
+  return source.length - 1;
+}
+
+/**
+ * Unroll loops (loops preceded by "#pragma unroll_loop") for lights and
+ * replace their constant iterators.
+ *
+ * Light options accept numbers, descriptor arrays or a mix of both:
+ *
+ * ```js
+ * replaceStrings(src, {
+ *   directionalLights: [
+ *     { castShadow: true, shadowIntensity: 1 },
+ *     { castShadow: false },
+ *   ],
+ *   pointLights: 2, // two fully shadowed point lights
+ *   spotLights: [],  // no spot lights: the whole guarded block is removed
+ * });
+ * ```
+ *
+ * Per light, `castShadow: false` (or `shadowIntensity: 0`) emits the
+ * no-shadow overload, so no shadow map array index is ever referenced for a
+ * light without a valid shadow map. Unrolled indices stay in lockstep with
+ * the light uniform arrays (`uXxxLights[0..n-1]` and
+ * `uXxxLightShadowMaps[0..n-1]`).
+ *
+ * @param {string} src
+ * @param {object} [options={}]
+ * @returns {string}
+ */
+export function replaceStrings(src, options = {}) {
+  const categories = LIGHT_CATEGORIES.map((category) => ({
+    ...category,
+    entries: normalizeLightOption(options[category.option]),
+  }));
+
+  /** @type {Record<string, number>} */
+  const symbols = {};
+
+  // Pick up macros already present in the source (typically prepended by
+  // build() via formatDefines): feature flags like USE_SKIN are defined as
+  // bare `#define USE_SKIN` while count macros may carry a value. The dead
+  // block eliminator must honour them instead of treating their blocks as
+  // inactive.
+  const definePattern = /^\s*#define\s+([A-Za-z_]\w*)(?:\s+(.+?))?\s*$/gm;
+  let defineMatch;
+  while ((defineMatch = definePattern.exec(src)) !== null) {
+    const name = defineMatch[1];
+    const value = defineMatch[2];
+    if (value === undefined) {
+      symbols[name] = 1;
+    } else {
+      const numeric = Number.parseFloat(value);
+      symbols[name] = Number.isNaN(numeric) ? 1 : numeric;
+    }
+  }
+
+  for (const category of categories) {
+    symbols[category.token] = category.entries.length;
+    // Per-index shadow markers are scoped to the category: the same
+    // LIGHT_0_CASTS_SHADOW token is reused in every light loop but means the
+    // 0th light of the loop's own category.
+    category.lightSymbols = {};
+    category.entries.forEach((light, index) => {
+      category.lightSymbols[`LIGHT_${index}_CASTS_SHADOW`] = lightCastsShadow(
+        light,
+      )
+        ? 1
+        : 0;
+    });
+  }
+
+  // 1. Substitute every light count token with its literal count so that
+  //    uniform array sizes, loop bounds and #if guards all become constant.
+  for (const category of categories) {
+    src = src.replaceAll(category.token, String(category.entries.length));
+  }
+
+  // 2. Unroll every "#pragma unroll_loop" loop in a single scan using brace
+  //    matching so loop bodies containing nested blocks are handled correctly
+  //    and no orphaned braces are left behind.
+  const headerPattern =
+    /#pragma unroll_loop\s*?\n\s*for\s*\(int i = (\d+); i < (\d+); i\+\+\) \{/g;
+
+  let result = "";
+  let lastIndex = 0;
+  /** @type {RegExpExecArray | null} */
+  let headerMatch;
+
+  while ((headerMatch = headerPattern.exec(src)) !== null) {
+    const openBraceIndex = src.indexOf("{", headerMatch.index);
+    const closeBraceIndex = findMatchingBrace(src, openBraceIndex);
+    const body = src.slice(openBraceIndex + 1, closeBraceIndex);
+
+    const start = Number.parseInt(headerMatch[1], 10);
+    const end = Number.parseInt(headerMatch[2], 10);
+    const category = categories.find((entry) => body.includes(entry.lights));
+
+    let unrolled = "";
+
+    for (let index = start; index < end; index++) {
+      let iteration = body.replace(/\[i\]/g, `[${index}]`);
+
+      if (category) {
+        iteration = resolveLightConditionals(
+          iteration,
+          index,
+          category.lightSymbols,
+        );
+      }
+
+      unrolled += iteration;
+    }
+
+    result += src.slice(lastIndex, headerMatch.index) + unrolled;
+    lastIndex = closeBraceIndex + 1;
+  }
+
+  result += src.slice(lastIndex);
+  src = result;
+
+  // 3. Drop preprocessor blocks that are now statically false (e.g. a light
+  //    category with 0 lights) and clean leftover markers.
+  src = eliminateDeadBlocks(src, symbols);
+  src = src.replace(/^\s*#pragma unroll_loop\s*$/gm, "");
 
   return src;
 }
