@@ -915,6 +915,80 @@
   };
 
   // ---------------------------------------------------------------
+  //  PERSISTENCE
+  // ---------------------------------------------------------------
+  //  The damp stain lives in the Float32 accumulator v.f; the Uint8 mirror
+  //  is only the GPU quantisation and is rebuilt on restore. The blob is
+  //  base64 of the raw bytes so a save round-trips the field exactly.
+  function wetF32ToB64(arr) {
+    var bytes = new Uint8Array(arr.buffer, arr.byteOffset || 0, arr.byteLength);
+    var bin = '', CH = 0x8000, i;
+    for (i = 0; i < bytes.length; i += CH) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CH, bytes.length)));
+    }
+    return btoa(bin);
+  }
+  function wetB64ToF32(b64) {
+    var bin = atob(b64), bytes = new Uint8Array(bin.length), i;
+    for (i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Float32Array(bytes.buffer);
+  }
+
+  Wet.serialize = function (v) {
+    if (!v || !v.f) return null;
+    return {
+      gx: v.gx, gy: v.gy, gz: v.gz,
+      min: [v.min[0], v.min[1], v.min[2]],
+      cell: [v.cell[0], v.cell[1], v.cell[2]],
+      f: wetF32ToB64(v.f)
+    };
+  };
+
+  //  Restore the accumulator, rebuild the R8 mirror and mark the ENTIRE
+  //  volume dirty so the next upload (or an explicit Wet.upload from the
+  //  loader) puts the stain back on the GPU immediately. Recomputes the
+  //  live box the drying tick scans. Returns false on any shape mismatch
+  //  so an old/corrupt payload degrades to a dry tank.
+  Wet.restore = function (v, s) {
+    if (!v || !s || !s.f) return false;
+    try {
+      if (s.gx !== v.gx || s.gy !== v.gy || s.gz !== v.gz) return false;
+      var f = wetB64ToF32(s.f);
+      if (f.length !== v.f.length) return false;
+      v.f.set(f);
+      var gx = v.gx, gy = v.gy, gz = v.gz, gxy = gx * gy;
+      var nlo0 = gx, nlo1 = gy, nlo2 = gz, nhi0 = -1, nhi1 = -1, nhi2 = -1;
+      for (var k = 0; k < gz; k++) {
+        for (var j = 0; j < gy; j++) {
+          var row = j * gx + k * gxy;
+          for (var i = 0; i < gx; i++) {
+            var w = v.f[row + i];
+            if (!(w > 0)) w = 0; else if (w > 1) w = 1;
+            v.f[row + i] = w;
+            v.u8[row + i] = w <= 0 ? 0 : (w >= 1 ? 255 : (w * 255) | 0);
+            if (w > 0.004) {
+              if (i < nlo0) nlo0 = i;
+              if (j < nlo1) nlo1 = j;
+              if (k < nlo2) nlo2 = k;
+              if (i > nhi0) nhi0 = i;
+              if (j > nhi1) nhi1 = j;
+              if (k > nhi2) nhi2 = k;
+            }
+          }
+        }
+      }
+      v.lo = [nlo0, nlo1, nlo2]; v.hi = [nhi0, nhi1, nhi2];
+      //  force a full re-upload of the rebuilt mirror
+      v.dlo = [0, 0, 0]; v.dhi = [gx - 1, gy - 1, gz - 1];
+      v.acc = 0;
+      return true;
+    } catch (e) {
+      console.warn('Wet restore skipped:', e);
+      return false;
+    }
+  };
+
+  // ---------------------------------------------------------------
   //  Soaking. Water lying against soil drains into it and is gone.
   //
   //  Only the layer actually touching the ground counts, so a deep pool

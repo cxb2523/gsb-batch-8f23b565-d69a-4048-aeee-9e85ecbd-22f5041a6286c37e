@@ -447,6 +447,61 @@
 
   HP.mesh = function () { return { vtx: vtx, idx: idx, verts: vCount, indices: iCount }; };
 
+  // ---------------------------------------------------------------
+  //  PERSISTENCE
+  // ---------------------------------------------------------------
+  //  The height field is the sugar pile's actual shape and the W array is
+  //  its dampness (which drives the steeper wet repose and the dissolve
+  //  rate). save.js serialises both bit-exactly as base64 Float32 blobs;
+  //  a JSON array of ~20k numbers would be slower to parse and would round
+  //  the values. The ground bake gnd is intentionally NOT saved: it is
+  //  re-sampled from the restored SDF after the tunnel/scoop graph is back.
+  function f32ToB64(arr) {
+    var bytes = new Uint8Array(arr.buffer, arr.byteOffset || 0, arr.byteLength);
+    var bin = '', CH = 0x8000, i;
+    for (i = 0; i < bytes.length; i += CH) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CH, bytes.length)));
+    }
+    return btoa(bin);
+  }
+  function b64ToF32(b64) {
+    var bin = atob(b64), bytes = new Uint8Array(bin.length), i;
+    for (i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Float32Array(bytes.buffer);
+  }
+
+  HP.serialize = function () {
+    if (!H) return null;
+    return {
+      cell: CELL, gx: gx, gz: gz, minX: minX, minZ: minZ,
+      total: total, h: f32ToB64(H), w: f32ToB64(W)
+    };
+  };
+
+  //  Restore a saved field onto the CURRENT grid. Returns false (and leaves
+  //  the empty field in place) when the payload is from a build whose grid
+  //  geometry differs or is corrupt - the loader treats that as a safe
+  //  degradation rather than failing the whole save.
+  HP.restoreState = function (s) {
+    if (!s || !s.h || !s.w) return false;
+    try {
+      if (!H || s.gx !== gx || s.gz !== gz || Math.abs((s.cell || CELL) - CELL) > 1e-6) {
+        if (farm) HP.init(farm);
+        if (!H || s.gx !== gx || s.gz !== gz) return false;
+      }
+      var h = b64ToF32(s.h), w = b64ToF32(s.w);
+      if (h.length !== H.length || w.length !== W.length) return false;
+      H.set(h); W.set(w);
+      total = typeof s.total === 'number' && isFinite(s.total) ? s.total : 0;
+      if (!isFinite(total) || total < 0) total = 0;
+      dirty = true;
+      return true;
+    } catch (e) {
+      console.warn('Heap restore skipped:', e);
+      return false;
+    }
+  };
+
   AF.Heap = HP;
 
 })(window.AF = window.AF || {});

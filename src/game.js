@@ -70,6 +70,11 @@
     this.corpses = [];
     this.items = [];
     this.predators = [];
+    //  The shovel-scoop list lives on Game from excavate.js but is not part
+    //  of the world arrays above; a new game (and a save load that routes
+    //  through newGame) must not inherit the previous session's breach
+    //  records, whose nodes belong to the discarded farm.
+    this.scoops = [];
     this.events = [];
     this.brains = [];
     this.frame = 0;
