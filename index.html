@@ -4963,6 +4963,32 @@ function buildFlight(keys) {
 const FL = buildFlight(FLIGHT_KEYS);
 let FLIGHT_END = FL.end + FLIGHT_HOLD;
 
+// ============================================================================
+//  Flight timeline: the ONE clock for the replay.
+//  The real-time loop, the keyboard controls and the offline renderAt hook all
+//  read / clamp through this single object, so the camera, the HUD readouts and
+//  offline frames can never disagree about what time it is.
+// ============================================================================
+const Timeline = (() => {
+  let t = 0, paused = false;
+  // every sample time goes through here: finite, and inside [0, FLIGHT_END]
+  const clamp = (x) => { x = +x; if (!isFinite(x)) x = 0; return Math.min(Math.max(x, 0), FLIGHT_END); };
+  const seek = (x) => { t = clamp(x); return t; };   // jump / replay: visible on the very next rendered frame
+  return {
+    get t() { return t; },
+    get paused() { return paused; },
+    togglePause: () => { paused = !paused; },
+    clamp,
+    seek,
+    skip: (dt) => seek(t + dt),
+    tick: (dt) => {                                  // real-time advance; wraps to the start at the end
+      if (!paused) { t += dt; if (t > FLIGHT_END) t = 0; }
+      return t;
+    },
+  };
+})();
+window.flightTimeline = Timeline;
+
 const v3 = {
   add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]], sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
   mul: (a, s) => [a[0] * s, a[1] * s, a[2] * s], dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
@@ -5053,10 +5079,14 @@ var flightCam = function (t, ground = () => 0) {
 
 let groundCPU = null; // coarse max-height grid for AGL readout
 function groundAt(x, z) {
+  // cache not ready yet (or the read-back failed): deterministic 0, so AGL reads as ALT
+  // instead of NaN / garbage; the readout corrects itself on the next frame once
+  // readGround() has filled the grid
   if (!groundCPU) return 0;
   const { N, d } = groundCPU;
   const u = Math.min(N - 1, Math.max(0, Math.floor((x - RECT[0]) / RECT[2] * N))), v = Math.min(N - 1, Math.max(0, Math.floor((z - RECT[1]) / RECT[2] * N)));
-  return d[v * N + u];
+  const h = d[v * N + u];
+  return isFinite(h) ? h : 0;
 }
 async function readGround() {
   const N = 512, F = 4, step = Math.max(1, Math.round(HRES / N / F));
@@ -5115,33 +5145,38 @@ function uploadHUD() {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, hudCv); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
 }
 function setLook(cam) { LOOK.lens = 0; LOOK.ca = 0; LOOK.grain = 0.006 * (1 - cam.settle); }
-// Offline renderer hook: accumulate spp sub-frames across the shutter interval (motion blur + AA)
+// Offline renderer hook: accumulate spp sub-frames across the shutter interval (motion blur + AA).
+// Samples the SAME timeline as live playback (same clamping, same flightCam), so renderAt(t)
+// matches the live frame at time t exactly -- but it never moves the live clock: calling it
+// while paused leaves the replay exactly where it was.
 window.renderAt = async (t, spp = 4, shutter = 0.5, idx = 0, fps = 30) => {
+  const ts = Timeline.clamp(t);
   clearAcc();
   for (let k = 0; k < spp; k++) {
-    const tk = t + ((k + 0.5) / spp - 0.5) * shutter / fps;
+    const tk = Timeline.clamp(ts + ((k + 0.5) / spp - 0.5) * shutter / fps);
     renderSample(flightCam(tk), tk, spp > 1 ? jitter(k) : [0, 0], false);
   }
-  const cam = flightCam(t);
-  setLook(cam); drawHUD(t, cam); uploadHUD();
+  const cam = flightCam(ts);
+  setLook(cam); drawHUD(ts, cam); uploadHUD();
   present(true);
   await postFrame(idx);
 };
 function startDrone() {
   if (Q.has('offline')) { window.__ready = true; return; }
-  let t = num('t', 0), last = performance.now(), paused = false, rs = num('rs', 0.5), slow = 0, fast = 0;
+  Timeline.seek(num('t', 0));
+  let last = performance.now(), rs = num('rs', 0.5), slow = 0, fast = 0;
   addEventListener('keydown', (e) => {
-    if (e.code === 'Space') paused = !paused;
+    if (e.code === 'Space') Timeline.togglePause();
     else if (e.key === 'h' || e.key === 'H') hudOn = !hudOn;
-    else if (e.key === 'r' || e.key === 'R') t = 0;
-    else if (e.key === 'ArrowRight') t = Math.min(t + 5, FLIGHT_END);
-    else if (e.key === 'ArrowLeft') t = Math.max(t - 5, 0);
+    else if (e.key === 'r' || e.key === 'R') Timeline.seek(0);
+    else if (e.key === 'ArrowRight') Timeline.skip(5);
+    else if (e.key === 'ArrowLeft') Timeline.skip(-5);
     else if (e.key === 'f' || e.key === 'F') (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
   });
   addEventListener('resize', () => { cv.width = innerWidth; cv.height = innerHeight; });
   const loop = (now) => {
     const dt = Math.min((now - last) / 1000, 0.1); last = now;
-    if (!paused) { t += dt; if (t > FLIGHT_END) t = 0; }
+    const t = Timeline.tick(dt);   // the only clock: a seek / replay above shows up this very frame
     if (dt > 0.05) { slow++; fast = 0; } else if (dt < 0.03) { fast++; slow = 0; }
     if (slow > 6) { rs = Math.max(0.25, rs - 0.05); slow = 0; } if (fast > 40) { rs = Math.min(1, rs + 0.05); fast = 0; }
     resize(Math.round(cv.width * rs), Math.round(cv.height * rs));
