@@ -9,7 +9,7 @@ import { makeFire } from './fx/fire.js';
 import { makeDebris } from './fx/debris.js';
 import { makeEffects, volleys } from './fx/effects.js';
 import { T_HIT } from './timeline.js';
-import { salvos, pointDefence, returnFire } from './gunnery.js';
+import { salvos, pointDefence, returnFire, freezeCull } from './gunnery.js';
 
 export function makeWorld(renderer, { shadowSize = 4096, shared: pass } = {}) {
   const scene = new THREE.Scene(), volumes = new THREE.Scene(), fx = new THREE.Scene();
@@ -39,15 +39,24 @@ export function makeWorld(renderer, { shadowSize = 4096, shared: pass } = {}) {
   scene.add(...fire.lamps);
   const effects = makeEffects(fx, pass, capital);
   scene.add(effects.muzzleLamp);
-  effects.tracers(volleys(
+  // Every tracer stream passes the same freeze-time wreck clearance before any render data is built:
+  // fleet volleys, main-gun shells, point defence and enemy return fire. Culled rounds never reach a
+  // buffer, so their tracers and their muzzle/impact flashes disappear together and stay gone in
+  // rewind, because the buffers are a pure function of the battle clock.
+  const fleetBolts = volleys(
     [new THREE.Vector3(30, 10, 0), new THREE.Vector3(-40, 8, 0), new THREE.Vector3(55, 6, 0), new THREE.Vector3(-120, 45, -140), new THREE.Vector3(192, -34, -218), new THREE.Vector3(-325, 22, -58)],
     [new THREE.Vector3(322, 40, -515), new THREE.Vector3(-420, 62, -600), new THREE.Vector3(62, -48, -800), new THREE.Vector3(-520, -8, 150), new THREE.Vector3(420, 92, 62)],
     3, T_HIT,   // the first three friendly batteries are on the flagship and die with it
-  ));
+  );
+  effects.tracers(fleetBolts);
   // the flagship's own fight: main guns, point defence, and the enemy shooting back
-  scene.add(...effects.broadside(salvos(flagship.guns)));
-  effects.tracers(pointDefence(), { impact: false });
-  effects.tracers(returnFire());
+  const broadsideSalvos = salvos(flagship.guns);
+  scene.add(...effects.broadside(broadsideSalvos));
+  const pointBolts = freezeCull(pointDefence());
+  const returnBolts = freezeCull(returnFire());
+  effects.tracers(pointBolts, { impact: false });
+  effects.tracers(returnBolts);
+  const bolts = { fleet: fleetBolts, point: pointBolts, returnFire: returnBolts, salvos: broadsideSalvos };
 
   const focus = { center: new THREE.Vector3(), radius: 120 };
   const side = new THREE.Vector3(), up = new THREE.Vector3();
@@ -88,5 +97,5 @@ export function makeWorld(renderer, { shadowSize = 4096, shared: pass } = {}) {
     sun.shadow.normalBias = texel * 1.6;
   }
 
-  return { scene, volumes, fx, update, prepare, focus, capital, fire, count: flagship.count + capital.count + debris.count + fleet.count };
+  return { scene, volumes, fx, update, prepare, focus, capital, fire, bolts, count: flagship.count + capital.count + debris.count + fleet.count };
 }

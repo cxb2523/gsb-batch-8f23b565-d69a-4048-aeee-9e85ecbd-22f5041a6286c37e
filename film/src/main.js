@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { createPipeline } from './gfx/pipeline.js';
 import { makeWorld } from './world.js';
 import { DURATION, SHOTS, CUT, battleTime, clockState, cameraAt } from './timeline.js';
+import { WRECK, WRECK_CLEAR, freezeSegment, freezeWreckDistance, clearsWreckAtFreeze, freezeCull } from './gunnery.js';
 
 const params = new URLSearchParams(location.search);
 const capture = params.has('capture');
@@ -113,7 +114,11 @@ try {
     world = makeWorld(renderer, { shadowSize: capture ? 8192 : 4096, shared: pipeline.shared });
     window.film.info = { build: Math.round(performance.now() - t0), parts: world.count };
     $('loading').hidden = true;
-    window.film.debug = { world, cameraAt, battleTime };
+    window.film.debug = {
+      world, cameraAt, battleTime,
+      // the exact freeze-time clearance rule and the render lists it produced
+      freeze: { WRECK, WRECK_CLEAR, freezeSegment, freezeWreckDistance, clearsWreckAtFreeze, freezeCull },
+    };
     window.film.ready = true;
     if (!capture) { controls(); last = performance.now(); requestAnimationFrame(frame); }
   }, 30);

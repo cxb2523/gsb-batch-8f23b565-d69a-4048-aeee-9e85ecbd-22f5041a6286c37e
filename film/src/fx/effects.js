@@ -3,8 +3,8 @@ import * as THREE from 'three';
 import { rng, noise3D } from '../gfx/noise.js';
 import { V } from '../ships/geo.js';
 import { shared as clock } from '../ships/hullmat.js';
-import { GUN, HIT, T_FIRE, T_HIT, T_FREEZE } from '../timeline.js';
-import { TARGETS, KILL_AT, SHELL_SPEED } from '../gunnery.js';
+import { GUN, HIT, T_FIRE, T_HIT } from '../timeline.js';
+import { TARGETS, KILL_AT, SHELL_SPEED, freezeCull } from '../gunnery.js';
 
 const clamp01 = (x) => Math.min(1, Math.max(0, x));
 
@@ -168,8 +168,14 @@ export function makeEffects(fx, shared, capital) {
   const gunLamps = Array.from({ length: 4 }, () => new THREE.PointLight(new THREE.Color(0.45, 0.66, 1.0), 0, 0, 2));
   let fired = [];
   function broadside(list) {
-    fired = list;
-    const shells = list.flatMap((sv) => sv.shells.map((sh) => ({ ...sh, size: sv.size })));
+    // apply the shared freeze-time wreck clearance to the main-gun shells before any tracer, flash
+    // or jet geometry is built, so a culled shell leaves no muzzle flash or impact burst behind
+    const kept = new Set(freezeCull(list.flatMap((sv) => sv.shells.map((sh) => ({
+      s: sh.s, e: sh.e, t0: sh.t0, period: 1000, speed: SHELL_SPEED, len: 26 * sv.size, width: 3.3 * sv.size, sh,
+    })))).map((d) => d.sh));
+    const salvoData = list.map((sv) => ({ ...sv, shells: sv.shells.filter((sh) => kept.has(sh)) })).filter((sv) => sv.shells.length);
+    fired = salvoData;
+    const shells = salvoData.flatMap((sv) => sv.shells.map((sh) => ({ ...sh, size: sv.size })));
     tracers(shells.map((sh) => ({ s: sh.s, e: sh.e, t0: sh.t0, period: 1000, speed: SHELL_SPEED, len: 26 * sh.size, width: 3.3 * sh.size, core: [7.5, 11, 17], glow: [0.2, 1.4, 8.5] })), { muzzle: false, impact: false });
     const n = shells.length;
     const flashes = (place, time) => {
@@ -233,7 +239,7 @@ export function makeEffects(fx, shared, capital) {
   }
   // the lamps jump to whichever salvos are flashing, so each one lights the deck around it
   function lightGuns(tau) {
-    const live = fired.filter((sv) => tau >= sv.t && tau - sv.t < 0.3).sort((a, b) => b.t - a.t);
+    const live = fired.filter((sv) => sv.shells.length && tau >= sv.t && tau - sv.t < 0.3).sort((a, b) => b.t - a.t);
     gunLamps.forEach((lamp, i) => {
       const sv = live[i];
       lamp.intensity = sv ? 2600 * sv.size * sv.size * Math.exp(-((tau - sv.t - 0.055) ** 2) * 80) : 0;
@@ -377,19 +383,15 @@ export function volleys(friends, foes, flagshipGuns = 0, deadAt = 1e6) {
     }
   }
   // Time stops with some rounds in mid-air. None may hang across the wreck, where it would sit in every
-  // frozen shot and fight the slug's trail for the eye.
-  const spine = new THREE.Line3(), nearest = V(), wreck = V(0, 2, 4);
-  const clear = shots.filter((b) => {
-    const age = ((T_FREEZE - b.t0) % b.period + b.period) % b.period;
-    if (T_FREEZE - age > b.until) return true;
-    const L = b.s.distanceTo(b.e), d = age * b.speed;
-    const head = Math.min(d, L), tail = Math.min(Math.max(d - b.len, 0), L);
-    if (head - tail < 0.01) return true;
-    spine.set(b.s.clone().lerp(b.e, tail / L), b.s.clone().lerp(b.e, head / L));
-    return spine.closestPointToPoint(wreck, true, nearest).distanceTo(wreck) > (b.width > 1.8 ? 130 : 60);
-  });
-  // two bolts that hang right by the lens while time is stopped
-  clear.push({ s: V(84, -3, 33), e: V(-90, -11, 20), t0: 10.85, period: 1000, speed: 120, len: 13, width: 1.1, ...FOE });
-  clear.push({ s: V(-90, 17, 52), e: V(90, 9, 34), t0: 10.6, period: 1000, speed: 130, len: 12, width: 1.0, ...FRIEND });
+  // frozen shot and fight the slug's trail for the eye. The shared freeze-time rule (gunnery.js) does
+  // the clearance, the same threshold the main guns, point defence and return fire are judged by.
+  const clear = freezeCull(shots);
+  // two bolts meant to hang right by the lens while time is stopped; they still have to pass the
+  // same wreck-clearance rule as every other round
+  const lens = [
+    { s: V(84, -3, 33), e: V(-90, -11, 20), t0: 10.85, period: 1000, speed: 120, len: 13, width: 1.1, ...FOE },
+    { s: V(-90, 17, 52), e: V(90, 9, 34), t0: 10.6, period: 1000, speed: 130, len: 12, width: 1.0, ...FRIEND },
+  ];
+  clear.push(...freezeCull(lens));
   return clear.filter((b) => !b.own);
 }

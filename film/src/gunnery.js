@@ -43,6 +43,51 @@ export function muzzles(x, y, z, s, flip, yaw, pitch, guns = 3) {
   return Array.from({ length: guns }, (_, i) => V(HINGE * s + reach * Math.cos(pitch), RISE * s + reach * Math.sin(pitch), (i - (guns - 1) / 2) * s).applyMatrix4(m));
 }
 
+// ---------------------------------------------------------------------------
+// Freeze-time wreck clearance.
+// The battle clock stops at T_FREEZE with rounds still in the air; the camera then flies through the
+// wreck at world position WRECK (about (0, 2, 4)). Every bolt stream uses this one rule: from the
+// bolt's launch time, period, speed and length, work out the head and tail of the tracer segment at
+// the freeze instant, and measure the segment's distance to the wreck centre. Bolts whose frozen
+// spine enters the clearance radius are removed from the render data entirely, so their tracers,
+// muzzle flashes and impact flashes all go together. It is pure data evaluated once at build time,
+// so the visible set at any battle clock is identical forwards, backwards and for a single frame.
+export const WRECK = new THREE.Vector3(0, 2, 4);
+// heavy bolts read as bright bars across a wider stretch of the frame, so they keep a wider berth
+export const WRECK_CLEAR = { light: 60, heavy: 130, heavyWidth: 1.8 };
+
+const _freezeSpine = new THREE.Line3(), _freezeNearest = new THREE.Vector3();
+
+// position along the bolt's s->e path of the head (nose) and tail at the freeze instant;
+// null when the bolt is not in flight (not yet fired, already past, or its stream has stopped)
+export function freezeSegment(b) {
+  const age = ((T_FREEZE - b.t0) % b.period + b.period) % b.period;
+  if (T_FREEZE - age > (b.until ?? 1e6)) return null;
+  const L = b.s.distanceTo(b.e), d = age * b.speed;
+  const head = Math.min(d, L), tail = Math.min(Math.max(d - b.len, 0), L);
+  if (head - tail < 0.01) return null;
+  return { L, head, tail };
+}
+
+// distance from the frozen tracer segment to the wreck centre; Infinity when it is not in flight
+export function freezeWreckDistance(b) {
+  const seg = freezeSegment(b);
+  if (!seg) return Infinity;
+  _freezeSpine.set(b.s.clone().lerp(b.e, seg.tail / seg.L), b.s.clone().lerp(b.e, seg.head / seg.L));
+  return _freezeSpine.closestPointToPoint(WRECK, true, _freezeNearest).distanceTo(WRECK);
+}
+
+// true when a bolt may stay in the render data; the same threshold rule for every stream
+export function clearsWreckAtFreeze(b) {
+  const limit = b.width > WRECK_CLEAR.heavyWidth ? WRECK_CLEAR.heavy : WRECK_CLEAR.light;
+  return freezeWreckDistance(b) > limit;
+}
+
+// drop every bolt whose frozen segment crosses the wreck
+export function freezeCull(shots) {
+  return shots.filter(clearsWreckAtFreeze);
+}
+
 // every main-gun salvo up to the moment the flagship is hit: three shells, one per barrel
 export function salvos(guns) {
   const r = rng(6201), out = [];
@@ -86,9 +131,10 @@ export function pointDefence() {
   return shots;
 }
 
-// the new ships shoot back, past the flagship at the rest of its fleet; K stops when it dies
+// the new ships shoot back, past the flagship at the rest of its fleet; K stops when it dies.
+// Pure shot data: the shared freeze-time wreck clearance (freezeCull) is applied at the render boundary.
 export function returnFire() {
-  const r = rng(6403), shots = [], spine = new THREE.Line3(), nearest = V(), wreck = V(0, 2, 4);
+  const r = rng(6403), shots = [];
   const look = { core: [8.5, 5.2, 2.2], glow: [5.6, 0.7, 0.08] };
   const duels = [['K', [150, 72, -420]], ['K', [192, -34, -218]], ['T1', [-120, 45, -140]], ['T1', [150, 72, -420]], ['T3', [-325, 22, -58]], ['T3', [-120, 45, -140]]];
   for (const [key, to] of duels) {
@@ -96,16 +142,7 @@ export function returnFire() {
     for (let t = -2 + r() * 2; t < Math.min(until, 18); t += 1.5 + r() * 1.3) {
       const s = along(key, (r() - 0.5) * TARGETS[key].len * 0.5, 3 + r() * 3);
       const e = V(...to).add(V((r() - 0.5) * 50, (r() - 0.5) * 20, (r() - 0.5) * 40));
-      for (let j = 0; j < 3; j++) {
-        const shot = { s, e, t0: t + j * 0.17, period: 1000, speed: 330, len: 15, width: 1.15, ...look };
-        // none may hang near the wreck while time is stopped
-        const d = (T_FREEZE - shot.t0) * shot.speed, L = s.distanceTo(e);
-        if (d > 0 && d - shot.len < L) {
-          spine.set(s.clone().lerp(e, Math.max(0, d - shot.len) / L), s.clone().lerp(e, Math.min(1, d / L)));
-          if (spine.closestPointToPoint(wreck, true, nearest).distanceTo(wreck) < 80) continue;
-        }
-        shots.push(shot);
-      }
+      for (let j = 0; j < 3; j++) shots.push({ s, e, t0: t + j * 0.17, period: 1000, speed: 330, len: 15, width: 1.15, ...look });
     }
   }
   return shots;
