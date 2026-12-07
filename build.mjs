@@ -33,6 +33,21 @@ const readConcat = async ( patterns ) => {
 	return parts.join( '\n' );
 };
 
+/**
+ * Concatenate concrete file paths in the given order.
+ *
+ * Plugin sources are collected with an absolute glob and then passed here;
+ * calling readConcat() with an unglobbed backslash path returns an empty string
+ * on Windows, which silently skipped every plugin bundle.
+ *
+ * @param {string[]} files File paths to join.
+ * @returns {Promise<string>} Concatenated source.
+ */
+const readConcatFiles = async ( files ) => {
+	const parts = await Promise.all( files.map( f => readFile( f, 'utf8' ) ) );
+	return parts.join( '\n' );
+};
+
 
 async function buildJS( input = '', sourcefile = '', isProd = false ) {
 
@@ -92,9 +107,11 @@ const buildB8 = async () => {
 			}
 		);
 
+		if ( pluginFiles.length === 0 ) continue;
+
 		console.log( pluginFiles );
 
-		const pluginInput = await readConcat( pluginFiles );
+		const pluginInput = await readConcatFiles( pluginFiles );
 
 		// Build the plugin for development
 		await buildJS( pluginInput, `plugin.${pluginName}.js` );

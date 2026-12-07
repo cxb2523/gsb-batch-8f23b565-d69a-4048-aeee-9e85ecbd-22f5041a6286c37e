@@ -378,7 +378,11 @@
 
 		if ( loc ) {
 			const cell = grid[ loc.row ]?.[ loc.col ];
-			if ( cell ) cell.splice( cell.indexOf( id ), 1 );
+			// Only splice when the entity really is in this cell. A stale Loc
+			// (or a second removal) must not delete an unrelated neighbour via
+			// splice( -1, 1 ), which would corrupt the spatial index.
+			const index = cell ? cell.indexOf( id ) : -1;
+			if ( index !== -1 ) cell.splice( index, 1 );
 		}
 
 		for ( const store of components.values() ) store.delete( id );

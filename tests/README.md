@@ -29,6 +29,7 @@ node --test --watch tests/*.test.js
 | `collision.test.js` | Directional mask composition, tilemap blocking flags during conversion and edits, and autotile connectivity independent of blocking. |
 | `animation.test.js` | Exact frame boundaries, fractional speed and long elapsed times, looping/completion, atomic actor registration, sparse/invalid frames, unusual names, mirroring, explicit starts, tile offsets, delayed effects, outline placement, and error cleanup. |
 | `pathfinding.test.js` | A* routes compared with breadth-first distances across 512 maps and larger mazes, reverse routes, changing obstacles, occupied endpoints, thin maps, unreachable goals, boundary handling, argument validation, movement counts, pauses, facing, and syntax consistency. |
+| `bombking.test.js` | Breadth-first bomb chain order in one frame, single detonation of shared bombs, fire pushing a crate one tile, blocked pushes against walls/bounds/bombs/fire, fire expiry clearing the spatial index, and chain interruption by scene switch or player death. |
 
 The input tests also exercise mobile prompts, cancellation, failures, and wrapped
 desktop editing. Tilemap tests compare 720 successive edits against complete map
