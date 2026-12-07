@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { before, describe, test } from "node:test";
-import { InputScript, validateScene, World, type EntityDef, type Script } from "@ludra/core";
+import { InputScript, validateScene, World, type EntityDef, type SceneDef, type Script } from "@ludra/core";
 import { loadRapier3DPhysics, loadRapierPhysics } from "../src/index.ts";
 
 /**
@@ -120,4 +120,102 @@ describe("saving and restoring worlds", () => {
     assert.equal(stubborn.canSave, false);
     assert.throws(() => stubborn.save(), /"custom" physics engine can't save/);
   });
+
+  /** What a body's state is, as gameplay and scripts read it: grounded, what it stands on, its motion. */
+  function bodyState(world: World, id: string): Record<string, unknown> {
+    const e = world.get(id)!;
+    const b = e.body!;
+    return {
+      x: e.transform.x,
+      y: e.transform.y,
+      z: e.transform.z,
+      rotation: e.transform.rotation,
+      vx: b.vx,
+      vy: b.vy,
+      vz: b.vz,
+      grounded: b.grounded,
+      standingOn: b.standingOn?.id,
+      // The entity it stands on must be the restored object, not a stale copy from the save.
+      standingOnIsEntity: !!b.standingOn && world.entities.includes(b.standingOn),
+    };
+  }
+
+  /** Every pair of bodies `physics.overlaps` currently reports, sensors included (pickups and locks rely on it). */
+  function overlaps(world: World): string[] {
+    const pairs: string[] = [];
+    for (const a of world.entities) {
+      if (!a.body) continue;
+      for (const b of world.entities) if (a !== b && b.body && world.physics.overlaps(a, b)) pairs.push(`${a.id}|${b.id}`);
+    }
+    return pairs.sort();
+  }
+
+  /** A scene where the hero stands on ground, touches a sensor and rides a moving platform, with loose crates around it. */
+  const touchingScene = (three: boolean, engine?: string): { world: SceneDef["world"]; entities: EntityDef[] } =>
+    three
+      ? {
+          world: { dimensions: 3 },
+          entities: [
+            { id: "floor", components: { transform: { x: 0, y: -0.5, z: 0 }, body: { width: 40, height: 1, depth: 40 } } },
+            { id: "hero", components: { transform: { x: 0, y: 1.2, z: 4 }, body: { type: "dynamic", width: 0.6, height: 1.8, shape: "capsule" }, character: {} } },
+            { id: "zone", components: { transform: { x: 0, y: 1.1, z: 4 }, body: { width: 2, height: 2, depth: 2, sensor: true } } },
+            { id: "crate", components: { transform: { x: 1.5, y: 0.5, z: 2 }, body: { type: "dynamic", width: 1, height: 1 } } },
+            { id: "lift", components: { transform: { x: 4, y: 0.2, z: -2 }, body: { type: "kinematic", width: 2, height: 0.2, depth: 2 }, patrol: { axis: "z", distance: 2, speed: 1.2 } } },
+          ],
+        }
+      : {
+          world: engine ? { physics: engine } : {},
+          entities: [
+            { id: "ground", components: { transform: { x: 480, y: 520 }, body: { width: 960, height: 40 } } },
+            { id: "hero", components: { transform: { x: 240, y: 482 }, body: { type: "dynamic", width: 28, height: 36, ...(engine === "rapier" ? { shape: "capsule" } : {}) }, platformer: {} } },
+            { id: "zone", components: { transform: { x: 240, y: 490 }, body: { width: 60, height: 40, sensor: true } } },
+            { id: "crate", components: { transform: { x: 360, y: 470 }, body: { type: "dynamic", width: 40, height: 40 } } },
+            { id: "lift", components: { transform: { x: 600, y: 400 }, body: { type: "kinematic", width: 80, height: 16 }, patrol: { axis: "y", distance: 80, speed: 60 } } },
+          ],
+        };
+
+  /** The engine's own objects a restore must not leak: one body and one collider per entity with a body. */
+  function engineCounts(world: World): { bodies: number; colliders: number } | undefined {
+    const raw = world.physics.raw?.(() => undefined) as { world?: { bodies: { len(): number }; colliders: { len(): number } } } | undefined;
+    const w = raw?.world;
+    return w ? { bodies: w.bodies.len(), colliders: w.colliders.len() } : undefined;
+  }
+
+  for (const [name, three, engine] of [
+    ["arcade", false, undefined],
+    ["rapier 2D", false, "rapier"],
+    ["rapier 3D", true, undefined],
+  ] as const) {
+    test(`${name}: restore gives back grounded, standingOn, velocities and sensor overlaps, twice over without leaking state`, () => {
+      const world = build(touchingScene(three, engine))();
+      const script = InputScript.parse("wait:0.5s, right:0.4s, wait:0.5s");
+      play(world, script, 40);
+      assert.equal(world.get("hero")!.body!.grounded, true, "the hero is standing when saved");
+      assert.equal(world.get("hero")!.body!.standingOn?.id, three ? "floor" : "ground");
+      assert.ok(overlaps(world).includes("hero|zone"), "the sensor overlaps the hero when saved");
+      const eventCount = world.events.length;
+      const save = world.save();
+      const saved = Object.fromEntries(world.entities.map((e) => [e.id, bodyState(world, e.id)]));
+      const savedOverlaps = overlaps(world);
+      const savedSnapshot = JSON.stringify(world.snapshot());
+      const savedCounts = engineCounts(world);
+
+      // A long different future first, then two restores in a row with no step between them.
+      const detour = InputScript.parse("right:1s, right+jump:0.5s, left:1s, jump:0.5s");
+      play(world, detour, 200);
+      for (let round = 0; round < 3; round++) {
+        world.restore(save);
+        world.restore(save);
+        for (const e of world.entities) {
+          assert.deepEqual(bodyState(world, e.id), saved[e.id], `restore ${round}: ${e.id} is exactly as saved`);
+        }
+        assert.deepEqual(overlaps(world), savedOverlaps, `restore ${round}: overlap queries match the saved moment`);
+        assert.equal(JSON.stringify(world.snapshot()), savedSnapshot, `restore ${round}: the whole snapshot matches`);
+        assert.equal(world.events.length, eventCount, `restore ${round}: no events leaked from the future`);
+        if (savedCounts) assert.deepEqual(engineCounts(world), savedCounts, `restore ${round}: the engine holds no extra bodies or colliders`);
+        // The restored world keeps running from that moment: the same steps give the same frames each round.
+        play(world, script, 60);
+      }
+    });
+  }
 });

@@ -587,7 +587,11 @@ export class World {
   /** Goes back to a moment `save` returned. The entities become new objects with the same ids. */
   restore(save: WorldSave): void {
     if (this.current || this.drawing) throw new Error("A world can't be restored while one of its hooks runs.");
-    const s = save[SAVED];
+    // Check before anything changes: a world half-restored (new entities, engine still bound to the old ones) would simulate a mixture of both moments.
+    const engineRestore = this.physics.restore;
+    if (typeof engineRestore !== "function") throw new Error(`The "${this.physics.name}" physics engine can't restore its state, so this world can't be restored.`);
+    const s = (save as WorldSave | undefined)?.[SAVED];
+    if (!s) throw new Error("World.restore needs a save that World.save returned.");
     this.entities.length = 0;
     for (const e of cloneEntities(s.entities)) this.entities.push(e);
     this.events.length = 0;
@@ -607,7 +611,8 @@ export class World {
     this.spawnCount = s.spawnCount;
     this.progress = { ...s.progress };
     this.checkpointReached = s.checkpointReached;
-    this.physics.restore!(s.physics, this.physicsHost);
+    // The entities above are already the new objects with the saved ids: the engine links its bodies to them again.
+    engineRestore.call(this.physics, s.physics, this.physicsHost);
     // The same objects, emptied and refilled: hosts may hold on to world.items and world.flags.
     for (const key of Object.keys(this.items)) delete this.items[key];
     Object.assign(this.items, s.items);

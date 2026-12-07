@@ -158,6 +158,37 @@ describe("forces and raycasts under arcade physics", () => {
     }
   });
 
+  test("a world can't be restored on an engine that can't restore, and says so before touching the entities", () => {
+    const world = new World(scene);
+    const save = world.save();
+    const stubbornEngine = new ArcadePhysics();
+    stubbornEngine.restore = undefined;
+    stubbornEngine.name = "stubborn";
+    const stubborn = new World(scene, { physics: stubbornEngine });
+    assert.equal(stubborn.canSave, false);
+    assert.throws(() => stubborn.restore(save), /"stubborn" physics engine can't restore its state, so this world can't be restored\./);
+    // The failed restore left the world as it was, rather than rebuilding entities the engine can't rebind.
+    assert.deepEqual(stubborn.entities.map((e) => e.id), ["ground", "hero", "coin"]);
+    // A value that isn't a save is refused too, before anything changes.
+    assert.throws(() => world.restore({} as never), /World\.restore needs a save that World\.save returned\./);
+    assert.deepEqual(world.entities.map((e) => e.id), ["ground", "hero", "coin"]);
+  });
+
+  test("restore rebuilds the entities first, then hands the engine its state to rebind the new objects", () => {
+    const world = new World(scene);
+    const save = world.save();
+    const entitiesAtSave = new Set(world.entities);
+    simulate(world, InputScript.parse("right:0.5s"), 10);
+    // A custom engine that records the entities the host gives it when restoring.
+    let seen: readonly Entity[] = [];
+    (world.physics as unknown as { restore: (state: unknown, host: PhysicsHost) => void }).restore = (state, host) => {
+      seen = host.entities;
+      assert.ok(seen.every((e) => !entitiesAtSave.has(e)), "restore gets the rebuilt entities, not the saved ones");
+    };
+    world.restore(save);
+    assert.deepEqual(seen.map((e) => e.id), ["ground", "hero", "coin"]);
+  });
+
   test("joints are checked: their target must exist, and arcade ignores them", () => {
     const { diagnostics } = validateScene({
       entities: [
