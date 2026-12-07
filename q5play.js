@@ -7497,7 +7497,8 @@ async function q5playPreSetup(q) {
 				b = this.spriteB;
 
 			a.joints.splice(a.joints.indexOf(this), 1);
-			b.joints.splice(b.joints.indexOf(this), 1);
+			// GrabberJoints attach a sprite to itself, so only splice b once
+			if (a != b) b.joints.splice(b.joints.indexOf(this), 1);
 
 			try {
 				b2DestroyJoint(this.jID);
@@ -8080,6 +8081,14 @@ async function q5playPreSetup(q) {
 
 			this.target = grabPoint;
 			this.sprite = sprite;
+
+			// track the grabbing device (e.g. a Contro) so its grabs can be
+			// released if the device disconnects mid-grab. A Pointer uses its
+			// own `grabber` property and is not tracked here.
+			this.grabPoint = grabPoint;
+			if (grabPoint?.grabbers) {
+				grabPoint.grabbers.push(this);
+			}
 		}
 
 		delete() {
@@ -8088,6 +8097,11 @@ async function q5playPreSetup(q) {
 				super.delete();
 			} finally {
 				b2DestroyBody(this._target.bdID);
+				let grabbers = this.grabPoint?.grabbers;
+				if (grabbers) {
+					let i = grabbers.indexOf(this);
+					if (i != -1) grabbers.splice(i, 1);
+				}
 			}
 		}
 
@@ -9349,6 +9363,15 @@ async function q5playPreSetup(q) {
 			this._default = 'a';
 			this.connected = true;
 
+			// world position used when a controller acts as a grab point
+			// for a GrabberJoint
+			this.x = 0;
+			this.y = 0;
+
+			// GrabberJoints this controller has established, so that all of
+			// its grab relations can be released if it disconnects
+			this.grabbers = [];
+
 			this.a = 0;
 			this.b = 0;
 			this.x = 0;
@@ -9650,6 +9673,9 @@ async function q5playPreSetup(q) {
 			if (!gp) return;
 			for (let i = 0; i < this.length; i++) {
 				if (gp.index == this[i]?.gamepad?.index) {
+					// a controller already occupying a slot reconnected:
+					// keep its slot, refresh its gamepad reference
+					this[i].gamepad = gp;
 					this[i].connected = true;
 					log('contros[' + i + '] reconnected: ' + gp.id);
 					return;
@@ -9659,7 +9685,7 @@ async function q5playPreSetup(q) {
 			if (this.onConnect(gp)) {
 				let c = new $.Contro(gp);
 
-				// get the index of the next available slot
+				// get the index of the first empty slot
 				let index = 0;
 				for (let i = 0; i <= this.length; i++) {
 					if (!this[i]) {
@@ -9677,16 +9703,34 @@ async function q5playPreSetup(q) {
 			}
 		}
 
+		// releases every GrabberJoint a controller has established, removing
+		// each joint from the grabbed sprite's `joints` array and deleting it
+		// so the sprite stops following the now-invalid grab target
+		_releaseGrabs(c) {
+			if (!c?.grabbers?.length) return;
+			// delete() unregisters the joint and mutates grabbers, so
+			// iterate over a snapshot to make sure every joint is released
+			let joints = c.grabbers.slice();
+			for (let j of joints) {
+				if (j && !j.deleted) j.delete();
+			}
+			c.grabbers.length = 0;
+		}
+
 		_onDisconnect(gp) {
 			if (!gp) return;
 			for (let i = 0; i < this.length; i++) {
 				if (this[i]?.gamepad?.index === gp.index) {
-					this[i].connected = false;
+					let c = this[i];
+					c.connected = false;
 					log('contros[' + i + '] disconnected: ' + gp.id);
+					// release anything this controller was grabbing before the
+					// slot is reset or emptied
+					this._releaseGrabs(c);
 					if (this.onDisconnect(gp)) {
 						this.remove(i);
 						this.onChange(i);
-					} else this[i]._reset();
+					} else c._reset();
 					return;
 				}
 			}

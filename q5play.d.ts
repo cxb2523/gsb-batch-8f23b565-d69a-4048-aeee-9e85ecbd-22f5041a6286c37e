@@ -4212,6 +4212,13 @@ declare global {
 		 */
 		constructor(gp: Gamepad | string);
 		connected: boolean;
+
+		/**
+		 * GrabberJoints this controller has established. All of them are
+		 * released automatically if the controller disconnects.
+		 */
+		grabbers: GrabberJoint[];
+
 		a: number;
 		b: number;
 		x: number;

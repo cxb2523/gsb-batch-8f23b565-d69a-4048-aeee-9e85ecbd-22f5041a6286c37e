@@ -5018,6 +5018,12 @@ class Contro(InputDevice):
 
     connected: bool
 
+    grabbers: list[GrabberJoint]
+    """
+    GrabberJoints this controller has established. All of them are
+    released automatically if the controller disconnects.
+    """
+
     a: float
 
     b: float
