@@ -21,6 +21,12 @@ export interface HybridOptions {
     maxBridgeGap?: number;
     /** Snapshot ring capacity. Defaults to the context capacity. */
     capacity?: number;
+    /**
+     * Consecutive newest tick-ordered snapshots omitting an entity before its
+     * synced components are removed. Predicted/skipped entities are exempt.
+     * Default 3.
+     */
+    absenceThreshold?: number;
 }
 
 /**
@@ -51,6 +57,7 @@ export class HybridStrategy extends PeerRenderStrategy {
             maxDesync: options.maxDesync,
             maxBridgeGap: options.maxBridgeGap,
             capacity: options.capacity,
+            absenceThreshold: options.absenceThreshold,
         });
     }
 

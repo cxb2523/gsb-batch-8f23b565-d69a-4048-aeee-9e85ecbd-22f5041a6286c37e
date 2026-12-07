@@ -66,14 +66,24 @@ export class Timeline<S> {
     /**
      * Insert a sample in tick order. Returns true if a wall-clock gap beyond
      * the stale window dropped the existing history first.
+     *
+     * The stale reset only fires for a packet that advances the tick frontier
+     * (a genuinely new server tick). A late, out-of-order packet whose tick is
+     * already behind the buffered frontier is a reordering correction: it is
+     * inserted (or deduped) in tick order and must never evict the healthy
+     * history, otherwise the play-out clock would be reset onto the old tick.
      */
     record(tick: number, receivedAt: number, sample: S): boolean {
         let reset = false;
-        const gap = receivedAt - this._latestReceivedAt;
-        if (this.entries.length > 0 && gap > this.staleWindow) {
-            this.evictAll();
-            this._latestReceivedAt = -Infinity;
-            reset = true;
+        const frontierTick = this.entries.length > 0 ? this.entries[this.entries.length - 1]!.tick : undefined;
+        const advancesFrontier = frontierTick === undefined || tick > frontierTick;
+        if (advancesFrontier) {
+            const gap = receivedAt - this._latestReceivedAt;
+            if (this.entries.length > 0 && gap > this.staleWindow) {
+                this.evictAll();
+                this._latestReceivedAt = -Infinity;
+                reset = true;
+            }
         }
         if (receivedAt > this._latestReceivedAt) {
             this._latestReceivedAt = receivedAt;

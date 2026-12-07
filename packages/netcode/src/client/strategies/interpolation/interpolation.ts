@@ -80,10 +80,29 @@ const DEFAULT_MAX_DESYNC = 500;
 const DEFAULT_MAX_BRIDGE_GAP = 250;
 
 /**
+ * How many consecutive newest, tick-ordered snapshots may omit a server
+ * entity before its synced components are reaped from the local world.
+ * Short holes (loss, idle ticks) stay on the interpolation/bridge path; a
+ * sustained absence means the peer left the game or the interest scope.
+ */
+const DEFAULT_ABSENCE_THRESHOLD = 3;
+
+/** Shared empty set for optional skip-set parameters (never mutated). */
+const EMPTY_SET: ReadonlySet<number> = new Set<number>();
+
+/**
  * Snapshot-interpolation strategy: renders peer entities `delay` ms behind the
  * newest snapshot, lerping between the two snapshots straddling that past time.
- * Composes a core `Timeline` (snapshot history) and a core `SlewClock`
- * (play-out clock). Predicted entities are skipped; reconciliation drives them.
+ * Composes a core `Timeline` (snapshot history, kept in serverTick order) and a
+ * core `SlewClock` (play-out clock, guarded by a monotonic high-water mark).
+ * Predicted entities are skipped; reconciliation drives them.
+ *
+ * Entities absent from the newest `absenceThreshold` tick-ordered snapshots
+ * have their synced components removed from the local world (the entity and
+ * its mapping survive, so a reappearing frontier snapshot re-adds them); the
+ * skip predicate protects predicted entities from that removal. Snapshot value
+ * storage is released to the optional pool on the Timeline's single eviction
+ * path, so capacity eviction and `clear()` never release the same map twice.
  */
 export class SnapshotInterpolation {
     private serverToLocal: ServerEntityLookup;
@@ -107,6 +126,18 @@ export class SnapshotInterpolation {
     delay: number;
     maxDesync: number;
     maxBridgeGap: number;
+    /** Consecutive tail snapshots omitting an entity before its components are removed. */
+    private absenceThreshold: number;
+    /** Every server entity id that has ever appeared in a recorded snapshot (until clear). */
+    private readonly knownServerEids = new Set<number>();
+    /**
+     * Server ids reaped on the current {@link apply}. The interpolation loop
+     * must not write old history back for these until a frontier snapshot
+     * brings the entity back. Reused across applies.
+     */
+    private readonly retiredScratch = new Set<number>();
+    /** High-water mark of the rendered tick, so a reordered packet cannot pull play-out back. */
+    private lastRenderTick = Number.NEGATIVE_INFINITY;
 
     constructor(
         serverToLocal: ServerEntityLookup,
@@ -117,10 +148,13 @@ export class SnapshotInterpolation {
         nominalTickMs: number = 0,
         maxBridgeGapMs: number = DEFAULT_MAX_BRIDGE_GAP,
         pool?: SnapshotPool,
+        absenceThreshold?: number,
     ) {
         this.serverToLocal = serverToLocal;
         this.timeline = new Timeline<BufferedSnapshot>(capacity, staleWindowMs);
         if (pool !== undefined) {
+            // Single release ownership: the Timeline invokes this exactly once
+            // per entry it drops (capacity eviction, stale reset, or clear).
             this.timeline.onEvict = (s) => pool.release(s.componentValuesByEntity);
         }
         this.delay = delayMs;
@@ -128,10 +162,16 @@ export class SnapshotInterpolation {
         this.nominalTickMs = nominalTickMs;
         this.smoothedTickRateMs = nominalTickMs;
         this.maxBridgeGap = maxBridgeGapMs;
+        this.absenceThreshold = Math.max(1, Math.floor(absenceThreshold ?? DEFAULT_ABSENCE_THRESHOLD));
     }
 
     get staleWindow(): number {
         return this.timeline.staleWindow;
+    }
+
+    /** Number of consecutive tail snapshots an entity must miss before reaping. */
+    get absenceLimit(): number {
+        return this.absenceThreshold;
     }
 
     setDelay(delayMs: number): void {
@@ -150,18 +190,29 @@ export class SnapshotInterpolation {
         this.maxBridgeGap = maxBridgeGapMs;
     }
 
+    setAbsenceThreshold(threshold: number): void {
+        this.absenceThreshold = Math.max(1, Math.floor(threshold));
+    }
+
     record(snapshot: BufferedSnapshot): void {
+        for (const serverEid of snapshot.entityIds) this.knownServerEids.add(serverEid);
         const reset = this.timeline.record(snapshot.serverTick, snapshot.receivedAt, snapshot);
         if (reset) {
             this.smoothedTickRateMs = this.nominalTickMs;
             this.clock.reset();
+            this.lastRenderTick = Number.NEGATIVE_INFINITY;
         }
     }
 
     clear(): void {
+        // timeline.clear() evicts every entry through onEvict exactly once,
+        // returning each snapshot's pool storage on this single release path.
         this.timeline.clear();
         this.clock.reset();
         this.smoothedTickRateMs = this.nominalTickMs;
+        this.knownServerEids.clear();
+        this.retiredScratch.clear();
+        this.lastRenderTick = Number.NEGATIVE_INFINITY;
     }
 
     apply(
@@ -172,6 +223,12 @@ export class SnapshotInterpolation {
     ): void {
         const tl = this.timeline;
         if (tl.length === 0) return;
+
+        // Reap entities that have been absent from the newest tick-ordered
+        // snapshots for long enough. Runs before any write so the world never
+        // keeps a frozen component for a peer that left; the returned set also
+        // suppresses old-history writes for those ids in this apply.
+        const retired = this.reapAbsentEntities(world, components, shouldSkip);
 
         const newest = tl.newest()!.sample;
         const oldest = tl.oldest()!.sample;
@@ -190,18 +247,24 @@ export class SnapshotInterpolation {
 
         if (tickRateMs === 0) {
             if (now - newest.receivedAt < this.delay) return;
-            this.writeSnapshot(world, newest, components, shouldSkip);
+            this.writeSnapshot(world, newest, components, shouldSkip, retired);
             return;
         }
 
         const ageBeyondDelay = now - newest.receivedAt - this.delay;
         const targetTick = newest.serverTick + ageBeyondDelay / tickRateMs;
-        const renderTick = this.clock.advance(targetTick, this.maxDesync / tickRateMs);
+        const clockTick = this.clock.advance(targetTick, this.maxDesync / tickRateMs);
+        // The play-out cursor only advances: a late reordered snapshot (or a
+        // target estimate perturbed by it) must never move rendering back to
+        // an earlier tick. SlewClock already steps forward; this high-water
+        // mark makes the no-rollback contract explicit at the buffer layer.
+        const renderTick = Math.max(clockTick, this.lastRenderTick);
+        this.lastRenderTick = renderTick;
 
         const straddle = tl.straddle(renderTick);
         if (straddle === null) {
             if (renderTick < oldest.serverTick) return;
-            this.writeSnapshot(world, newest, components, shouldSkip);
+            this.writeSnapshot(world, newest, components, shouldSkip, retired);
             return;
         }
         const [aIndex, bIndex] = straddle;
@@ -231,6 +294,10 @@ export class SnapshotInterpolation {
             const localEid = this.serverToLocal.get(serverEid);
             if (localEid === undefined) continue;
             if (shouldSkip(localEid)) continue;
+            // Reaped this apply: do not let old straddling history re-add the
+            // components we just removed. A frontier snapshot containing the
+            // entity clears the retirement on the next apply.
+            if (retired.has(serverEid)) continue;
 
             for (let ci = 0; ci < components.length; ci++) {
                 const c = components[ci]!;
@@ -331,16 +398,70 @@ export class SnapshotInterpolation {
         }
     }
 
+    /**
+     * Reap synced components of server entities absent from the newest
+     * `absenceThreshold` tick-ordered snapshots.
+     *
+     * Presence is counted from the tick-sorted tail (never arrival order), so
+     * a late reordered packet cannot reset the streak. Once the streak reaches
+     * the threshold every synced component is removed from the mapped local
+     * entity; the entity itself and the server-to-local mapping stay alive so a
+     * later frontier snapshot can write the components again (the write path
+     * re-adds them via `world.add`).
+     *
+     * Entities whose local entity is reported by `shouldSkip` (predicted /
+     * locally driven) are exempt: reconciliation owns them and the removal must
+     * never touch a predicted entity.
+     *
+     * Returns the reused scratch set of reaped server ids for this apply; the
+     * caller must not retain it across calls.
+     */
+    private reapAbsentEntities(
+        world: World,
+        components: Component<any>[],
+        shouldSkip: (entity: Entity) => boolean,
+    ): Set<number> {
+        const retired = this.retiredScratch;
+        retired.clear();
+        const tl = this.timeline;
+        if (this.absenceThreshold <= 0 || tl.length === 0 || this.knownServerEids.size === 0) {
+            return retired;
+        }
+
+        // Only the newest `threshold` entries matter: the trailing omission
+        // streak either reaches the threshold inside this window or is reset
+        // by a snapshot that contains the entity.
+        const tailCount = Math.min(this.absenceThreshold, tl.length);
+        for (const serverEid of this.knownServerEids) {
+            let missing = 0;
+            for (let i = tl.length - 1; i >= tl.length - tailCount; i--) {
+                if (tl.at(i)!.sample.entityIds.includes(serverEid)) break;
+                missing++;
+            }
+            if (missing < this.absenceThreshold) continue;
+
+            const localEid = this.serverToLocal.get(serverEid);
+            if (localEid === undefined) continue;
+            if (shouldSkip(localEid)) continue;
+
+            for (const c of components) world.remove(localEid, c);
+            retired.add(serverEid);
+        }
+        return retired;
+    }
+
     private writeSnapshot(
         world: World,
         snap: BufferedSnapshot,
         components: Component<any>[],
         shouldSkip: (entity: Entity) => boolean,
+        retired: ReadonlySet<number> = EMPTY_SET,
     ): void {
         const bundles = this.bundleScratch;
         for (let ci = 0; ci < components.length; ci++) bundles[ci] = world.fields(components[ci]!) as any;
 
         for (const serverEid of snap.entityIds) {
+            if (retired.has(serverEid)) continue;
             const localEid = this.serverToLocal.get(serverEid);
             if (localEid === undefined) continue;
             if (shouldSkip(localEid)) continue;
@@ -377,6 +498,12 @@ export interface SnapshotInterpolationOptions {
     maxBridgeGap?: number;
     /** Snapshot ring capacity. Defaults to the context capacity. */
     capacity?: number;
+    /**
+     * Number of consecutive newest tick-ordered snapshots that may omit a
+     * server entity before its synced components are removed from the local
+     * world (predicted/skipped entities are exempt). Default 3.
+     */
+    absenceThreshold?: number;
 }
 
 /**
@@ -406,6 +533,7 @@ export class SnapshotInterpolationStrategy extends PeerRenderStrategy {
             ctx.tickIntervalMs,
             this.options.maxBridgeGap,
             ctx.snapshotPool,
+            this.options.absenceThreshold,
         );
     }
 
@@ -433,5 +561,10 @@ export class SnapshotInterpolationStrategy extends PeerRenderStrategy {
     }
     override setStaleWindow(ms: number): void {
         this.inner?.setStaleWindow(ms);
+    }
+
+    /** Tune how many consecutive missing snapshots trigger component removal. */
+    setAbsenceThreshold(threshold: number): void {
+        this.inner?.setAbsenceThreshold(threshold);
     }
 }

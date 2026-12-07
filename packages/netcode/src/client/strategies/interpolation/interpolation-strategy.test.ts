@@ -59,4 +59,44 @@ describe('SnapshotInterpolationStrategy', () => {
         strategy.setStaleWindow(1);
         expect(strategy.delay).toBe(1);
     });
+
+    test('absenceThreshold option removes a vanished peer and rewrites it on return', () => {
+        const world = new World({ maxEntities: 4, components: [P] });
+        const e = world.spawn();
+        world.add(e, P, { x: 0 });
+
+        const strategy = new SnapshotInterpolationStrategy({
+            delay: 0,
+            staleWindow: 300,
+            absenceThreshold: 2,
+        });
+        strategy.bind({
+            serverToLocal: new Map([[1, e]]),
+            now: () => 0,
+            tickIntervalMs: 100,
+            capacity: 8,
+        });
+
+        const empty = (tick: number, receivedAt: number): BufferedSnapshot => ({
+            receivedAt,
+            serverTick: tick,
+            entityIds: [],
+            componentValuesByEntity: new Map(),
+        });
+
+        strategy.record(snap(0, 0, 1));
+        strategy.record(empty(1, 100));
+        strategy.record(empty(2, 200));
+        strategy.apply(world, 300, [P], () => false);
+        expect(world.has(e, P)).toBe(false);
+
+        // Reappearance on a frontier tick re-adds and writes the component.
+        strategy.record(snap(3, 300, 42));
+        strategy.apply(world, 400, [P], () => false);
+        expect(world.has(e, P)).toBe(true);
+        expect(world.get(e, P).x).toBeCloseTo(42);
+
+        strategy.setAbsenceThreshold(5);
+        strategy.clear();
+    });
 });

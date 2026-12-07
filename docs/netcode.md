@@ -210,14 +210,17 @@ A fixed seed reproduces the same conditions, and each peer gets an independent R
 
 ## Tuning interpolation
 
-Snapshot interpolation renders the world slightly in the past, at a delay behind the newest snapshot, so it can glide between received states instead of showing each packet as a jump. The client options name four knobs:
+Snapshot interpolation renders the world slightly in the past, at a delay behind the newest snapshot, so it can glide between received states instead of showing each packet as a jump. The client options name five knobs:
 
 - `delay` — ms behind the newest snapshot. Lower is more responsive, higher absorbs more jitter.
 - `staleWindow` — ms gap before buffered history is dropped as stale.
 - `maxDesync` — desync past which the play-out clock hard-snaps instead of warping.
 - `maxBridgeGap` — largest data gap a peer may have before its value is held instead of interpolated across.
+- `absenceThreshold` — number of consecutive newest tick-ordered snapshots that may omit an entity before its synced components are removed from the local world (default 3). Predicted entities reported by the skip predicate are never removed. A later frontier snapshot containing the entity re-adds and rewrites its components.
 
-Defaults are `delay: 100`, `staleWindow: delay * 2 + 100`, `maxDesync: 500`, `maxBridgeGap: 250`. All four are tunable at runtime, and the recommended pattern is to probe RTT on a period and set the delay from it — a couple of ticks of buffer beyond half the RTT:
+Snapshots are placed by `serverTick`, so a packet arriving late and out of order is inserted in tick order and cannot move the play-out cursor backward; a late older packet also cannot trigger the stale-window reset of the healthy newer history. The play-out tick is guarded by a monotonic high-water mark in addition to the slew clock.
+
+Defaults are `delay: 100`, `staleWindow: delay * 2 + 100`, `maxDesync: 500`, `maxBridgeGap: 250`, and `absenceThreshold: 3`. The first four are tunable at runtime, and the recommended pattern is to probe RTT on a period and set the delay from it — a couple of ticks of buffer beyond half the RTT:
 
 ```ts
 const TICK_MS = loop.ticker.intervalMs;
@@ -606,9 +609,9 @@ server.on('error',          ({ error, context })                => {});
 ```ts
 // How snapshots become rendered peer state: a `kind` + that strategy's options.
 type PeerRenderStrategyConfig =
-  | { kind: 'snapshot-interpolation'; delay?: number; staleWindow?: number; maxDesync?: number; maxBridgeGap?: number }
+  | { kind: 'snapshot-interpolation'; delay?: number; staleWindow?: number; maxDesync?: number; maxBridgeGap?: number; absenceThreshold?: number }
   | { kind: 'extrapolation';          maxExtrapolationMs?: number }
-  | { kind: 'hybrid';                 delay?: number; maxExtrapolationMs?: number; staleWindow?: number; maxDesync?: number; maxBridgeGap?: number };
+  | { kind: 'hybrid';                 delay?: number; maxExtrapolationMs?: number; staleWindow?: number; maxDesync?: number; maxBridgeGap?: number; absenceThreshold?: number };
 // ...or a `PeerRenderStrategy` instance (subclass record/apply/clear + tuners) for a custom strategy.
 
 interface GameClientOptions<I, R> {

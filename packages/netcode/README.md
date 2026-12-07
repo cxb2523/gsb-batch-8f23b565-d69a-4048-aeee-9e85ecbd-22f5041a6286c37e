@@ -474,7 +474,7 @@ Defaults: `snapshot.rate = min(20, tickRate)`, `kick.ackTimeout = 2000`.
 new GameClient({
   world, loop, transport,
   protocol,
-  strategy: { kind: 'snapshot-interpolation', delay: 100, staleWindow: 300, maxDesync: 500, maxBridgeGap: 250 },
+  strategy: { kind: 'snapshot-interpolation', delay: 100, staleWindow: 300, maxDesync: 500, maxBridgeGap: 250, absenceThreshold: 3 },
   prediction: { bufferSize: 64 },
   retransmitMs: 0,             // optional: resend the oldest unacked intent after this many ms (0 = off)
   debug: true,                 // optional: true | Logger (default: no logging)
@@ -482,7 +482,8 @@ new GameClient({
 ```
 
 Defaults: `strategy = { kind: 'snapshot-interpolation' }` (`delay = 100`,
-`staleWindow = delay * 2 + 100`, `maxDesync = 500`, `maxBridgeGap = 250`),
+`staleWindow = delay * 2 + 100`, `maxDesync = 500`, `maxBridgeGap = 250`,
+`absenceThreshold = 3`),
 `prediction.bufferSize = 64`.
 
 - `strategy`: a `{ kind, ...opts }` config (or a `PeerRenderStrategy` instance
@@ -496,6 +497,10 @@ Defaults: `strategy = { kind: 'snapshot-interpolation' }` (`delay = 100`,
 - `staleWindow`: max ms gap between snapshots before history is dropped as stale.
 - `maxDesync`: desync past which the play-out clock hard-snaps instead of warping, ms.
 - `maxBridgeGap`: largest data gap held instead of bridged, ms.
+- `absenceThreshold`: consecutive newest tick-ordered snapshots that may omit a
+  server entity before its synced components are removed from the local world
+  (default `3`). Predicted/skipped entities are exempt; a reappearing frontier
+  snapshot re-adds the components.
 - `bufferSize`: max buffered unacked predictions kept for rollback.
 - `retransmitMs`: with a value > 0, resend the oldest unacked intent packet
   once it has been in flight this long (lost-intent recovery). The server
