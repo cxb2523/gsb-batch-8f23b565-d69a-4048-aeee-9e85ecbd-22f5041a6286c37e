@@ -1,0 +1,23 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "packages/core"
+    },
+    {
+      "path": "packages/physics"
+    },
+    {
+      "path": "packages/three"
+    },
+    {
+      "path": "packages/cli"
+    },
+    {
+      "path": "packages/studio"
+    },
+    {
+      "path": "packages/studio/ui"
+    }
+  ]
+}
