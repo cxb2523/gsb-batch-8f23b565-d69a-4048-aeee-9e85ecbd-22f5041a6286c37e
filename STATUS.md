@@ -20,6 +20,8 @@
 
 ## Verification
 
+2026-12-08, Crossy Road (`examples/ports/crossy-road`) state-chain fix: the row/vehicle lifecycle, move queue, live-position collision, crash lock and restart reset now live in the dependency-free `game-core.js`, which `main.js` drives as a view layer. `npm run test:crossy` runs 102 zero-dependency Node assertions covering normal driving/boundary wrap/new-row collision, mid-hop crash lock with frozen score and canceled queue, and restart reset/unlock/re-crash (all pass, Node 24). `npm run test:crossy-browser` drives the real page over CDP with real keys/buttons: 39/39 checks pass on both the built WAMR3D package (`--engine=wamr3d`, Edge 158 headless, 0 page errors) and the pinned three.js CDN path (`--engine=three`); screenshots are in `examples/ports/crossy-road/acceptance/results/`. The WAMR `wasm32` release build and `dist/wamr3d` were produced with the pinned `wasm-bindgen` 0.2.129 CLI.
+
 2026-11-16, after the transparent canvas and `compileAsync` passes (i9-10900X, RTX 2070 SUPER, Chrome, Windows): `cargo test --workspace` (679 passed), visual parity 40 of 40 on WebGPU and 37 of 40 on WebGL 2 (the known differences), `test:api`, `test:gltf`, `test:types` and both smoke checks.
 
 2026-11-11, on the 0.9.5 tree (i9-10900X, RTX 2070 SUPER, Chrome 157, Windows): `cargo test --workspace` (674 passed) and the `wasm32` build; visual parity 39 of 39 on WebGPU and 36 of 39 on WebGL 2 (the known `lines`, `points` and `wireframe` differences); `test:api`, `reference:api`, `test:types`, `test:gltf`, `test:loaders`, `test:controls`; both smoke checks, the showcase check and the ported examples on both backends; the WebGL 2 path without uniform-buffer ranges, forced.

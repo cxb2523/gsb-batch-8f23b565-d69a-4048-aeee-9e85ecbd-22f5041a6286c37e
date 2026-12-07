@@ -2,18 +2,21 @@
 // (freeCodeCamp, "How to Code a Crossy Road Game Clone with Three.js", and
 // JavaScriptGameTutorials.com). The tutorial's modules are joined into one file; the
 // game is the same: endless rows of forest, cars and trucks, arrow keys to hop.
+//
+// The state chain (row generation, vehicle cycling, the move queue, live-position
+// collision, crash lock and restart reset) lives in ./game-core.js, which has no
+// 3D/DOM dependency and is exercised by acceptance/run.mjs. This file builds the
+// WAMR3D/three scene, mirrors the core state onto objects and wires DOM input.
 
 import { loadLibrary, Stats } from '../lib.js';
+import {
+	createCrossyGame,
+	TILE_SIZE as tileSize,
+	TILES_PER_ROW as tilesPerRow,
+} from './game-core.js';
 
 const THREE = await loadLibrary();
 const stats = new Stats();
-
-// ---------------------------------------------------------------- constants
-
-const minTileIndex = - 8;
-const maxTileIndex = 8;
-const tilesPerRow = maxTileIndex - minTileIndex + 1;
-const tileSize = 42;
 
 // ---------------------------------------------------------------- renderer and camera
 
@@ -263,220 +266,110 @@ function Truck( initialTileIndex, direction, color ) {
 
 }
 
-// ---------------------------------------------------------------- row generation
+// ---------------------------------------------------------------- DOM and state chain
 
-function generateRows( amount ) {
+const scoreDOM = document.getElementById( 'score' );
+const resultDOM = document.getElementById( 'result-container' );
+const finalScoreDOM = document.getElementById( 'final-score' );
 
-	const rows = [];
-	for ( let i = 0; i < amount; i ++ ) {
+function showGameOver( score ) {
 
-		const rowData = generateRow();
-		rows.push( rowData );
-
-	}
-
-	return rows;
+	if ( finalScoreDOM ) finalScoreDOM.innerText = String( score );
+	if ( resultDOM ) resultDOM.style.visibility = 'visible';
 
 }
 
-function generateRow() {
+const game = createCrossyGame( {
+	onScore: ( score ) => {
 
-	const type = randomElement( [ 'car', 'truck', 'forest' ] );
-	if ( type === 'car' ) return generateCarLaneMetadata();
-	if ( type === 'truck' ) return generateTruckLaneMetadata();
-	return generateForesMetadata();
+		if ( scoreDOM ) scoreDOM.innerText = String( score );
 
-}
+	},
+	onCrash: ( crash ) => showGameOver( crash.score ),
+} );
 
-function randomElement( array ) {
-
-	return array[ Math.floor( Math.random() * array.length ) ];
-
-}
-
-function generateForesMetadata() {
-
-	const occupiedTiles = new Set();
-	const trees = Array.from( { length: 4 }, () => {
-
-		let tileIndex;
-		do {
-
-			tileIndex = THREE.MathUtils.randInt( minTileIndex, maxTileIndex );
-
-		} while ( occupiedTiles.has( tileIndex ) );
-
-		occupiedTiles.add( tileIndex );
-
-		const height = randomElement( [ 20, 45, 60 ] );
-
-		return { tileIndex, height };
-
-	} );
-
-	return { type: 'forest', trees };
-
-}
-
-function generateCarLaneMetadata() {
-
-	const direction = randomElement( [ true, false ] );
-	const speed = randomElement( [ 125, 156, 188 ] );
-
-	const occupiedTiles = new Set();
-
-	const vehicles = Array.from( { length: 3 }, () => {
-
-		let initialTileIndex;
-		do {
-
-			initialTileIndex = THREE.MathUtils.randInt( minTileIndex, maxTileIndex );
-
-		} while ( occupiedTiles.has( initialTileIndex ) );
-
-		occupiedTiles.add( initialTileIndex - 1 );
-		occupiedTiles.add( initialTileIndex );
-		occupiedTiles.add( initialTileIndex + 1 );
-
-		const color = randomElement( [ 0xa52523, 0xbdb638, 0x78b14b ] );
-
-		return { initialTileIndex, color };
-
-	} );
-
-	return { type: 'car', direction, speed, vehicles };
-
-}
-
-function generateTruckLaneMetadata() {
-
-	const direction = randomElement( [ true, false ] );
-	const speed = randomElement( [ 125, 156, 188 ] );
-
-	const occupiedTiles = new Set();
-
-	const vehicles = Array.from( { length: 2 }, () => {
-
-		let initialTileIndex;
-		do {
-
-			initialTileIndex = THREE.MathUtils.randInt( minTileIndex, maxTileIndex );
-
-		} while ( occupiedTiles.has( initialTileIndex ) );
-
-		occupiedTiles.add( initialTileIndex - 2 );
-		occupiedTiles.add( initialTileIndex - 1 );
-		occupiedTiles.add( initialTileIndex );
-		occupiedTiles.add( initialTileIndex + 1 );
-		occupiedTiles.add( initialTileIndex + 2 );
-
-		const color = randomElement( [ 0xa52523, 0xbdb638, 0x78b14b ] );
-
-		return { initialTileIndex, color };
-
-	} );
-
-	return { type: 'truck', direction, speed, vehicles };
-
-}
-
-// ---------------------------------------------------------------- map
-
-const metadata = [];
+// ---------------------------------------------------------------- map view
 
 const map = new THREE.Group();
 
-function initializeMap() {
+// The ten decorative grass strips behind/around the start row (row 0 is the
+// meadow the player starts on). They are view-only and never enter game.rows.
+function addStartGrass() {
 
-	// Remove all rows
-	metadata.length = 0;
-	map.remove( ...map.children );
-
-	// Add new rows
 	for ( let rowIndex = 0; rowIndex > - 10; rowIndex -- ) {
 
-		const grass = Grass( rowIndex );
-		map.add( grass );
+		map.add( Grass( rowIndex ) );
 
 	}
 
-	addRows();
-
 }
 
-function addRows() {
+// Rebuild every scene row from the core state. Called on boot and on restart:
+// map.clear() detaches the previous row groups (and their vehicles) from the
+// scene graph, so restarted runs cannot render or (through the core) collide
+// with old vehicles. Core rows are the only collision data.
+function buildMapViews() {
 
-	const newMetadata = generateRows( 20 );
+	map.clear();
+	addStartGrass();
 
-	const startIndex = metadata.length;
-	metadata.push( ...newMetadata );
-
-	newMetadata.forEach( ( rowData, index ) => {
-
-		const rowIndex = startIndex + index + 1;
+	for ( const rowData of game.rows ) {
 
 		if ( rowData.type === 'forest' ) {
 
-			const row = Grass( rowIndex );
+			const row = Grass( rowData.rowIndex );
+			rowData.view = row;
 
 			rowData.trees.forEach( ( { tileIndex, height } ) => {
 
-				const three = Tree( tileIndex, height );
-				row.add( three );
+				row.add( Tree( tileIndex, height ) );
 
 			} );
 
 			map.add( row );
+			continue;
 
 		}
 
-		if ( rowData.type === 'car' ) {
+		const row = Road( rowData.rowIndex );
+		rowData.view = row;
 
-			const row = Road( rowIndex );
+		rowData.vehicles.forEach( ( vehicle ) => {
 
-			rowData.vehicles.forEach( ( vehicle ) => {
+			const vehicleView = rowData.type === 'car'
+				? Car( vehicle.initialTileIndex, rowData.direction, vehicle.color )
+				: Truck( vehicle.initialTileIndex, rowData.direction, vehicle.color );
+			vehicleView.position.x = vehicle.x;
+			vehicle.view = vehicleView;
+			row.add( vehicleView );
 
-				const car = Car(
-					vehicle.initialTileIndex,
-					rowData.direction,
-					vehicle.color
-				);
-				vehicle.ref = car;
-				row.add( car );
+		} );
 
-			} );
+		map.add( row );
 
-			map.add( row );
-
-		}
-
-		if ( rowData.type === 'truck' ) {
-
-			const row = Road( rowIndex );
-
-			rowData.vehicles.forEach( ( vehicle ) => {
-
-				const truck = Truck(
-					vehicle.initialTileIndex,
-					rowData.direction,
-					vehicle.color
-				);
-				vehicle.ref = truck;
-				row.add( truck );
-
-			} );
-
-			map.add( row );
-
-		}
-
-	} );
+	}
 
 }
 
-// ---------------------------------------------------------------- player
+// Copy the core's live vehicle positions onto the scene objects. The core owns
+// the wrap/direction rules; the view never mutates gameplay coordinates.
+function syncVehicleViews() {
 
-const player = Player();
+	for ( const rowData of game.rows ) {
+
+		if ( rowData.type !== 'car' && rowData.type !== 'truck' ) continue;
+
+		for ( const vehicle of rowData.vehicles ) {
+
+			if ( vehicle.view ) vehicle.view.position.x = vehicle.x;
+
+		}
+
+	}
+
+}
+
+// ---------------------------------------------------------------- player view
 
 function Player() {
 
@@ -507,272 +400,51 @@ function Player() {
 
 }
 
-const position = {
-	currentRow: 0,
-	currentTile: 0,
-};
+const player = Player();
 
-const movesQueue = [];
+function resetPlayerView() {
 
-function initializePlayer() {
-
-	// Initialize the Three.js player object
 	player.position.x = 0;
 	player.position.y = 0;
-	player.children[ 0 ].position.z = 0;
-
-	// Initialize metadata
-	position.currentRow = 0;
-	position.currentTile = 0;
-
-	// Clear the moves queue
-	movesQueue.length = 0;
+	const body = player.children[ 0 ];
+	body.position.z = 0;
+	body.rotation.z = 0;
 
 }
 
-function queueMove( direction ) {
+function rotationEndFor( direction ) {
 
-	const isValidMove = endsUpInValidPosition(
-		{
-			rowIndex: position.currentRow,
-			tileIndex: position.currentTile,
-		},
-		[ ...movesQueue, direction ]
-	);
-
-	if ( ! isValidMove ) return;
-
-	movesQueue.push( direction );
+	if ( direction === 'left' ) return Math.PI / 2;
+	if ( direction === 'right' ) return - Math.PI / 2;
+	if ( direction === 'backward' ) return Math.PI;
+	return 0; // forward
 
 }
 
-function stepCompleted() {
+// Mirror the core's current animated pose. Rotation keeps the tutorial's
+// absolute-progress lerp against the mesh's current angle; the completion frame
+// snaps to the target so a queued turn starts from the exact heading.
+function syncPlayerView( frame ) {
 
-	const direction = movesQueue.shift();
+	player.position.x = game.live.x;
+	player.position.y = game.live.y;
 
-	if ( direction === 'forward' ) position.currentRow += 1;
-	if ( direction === 'backward' ) position.currentRow -= 1;
-	if ( direction === 'left' ) position.currentTile -= 1;
-	if ( direction === 'right' ) position.currentTile += 1;
+	const body = player.children[ 0 ];
+	body.position.z = game.live.hopZ;
 
-	// Add new rows if the player is running out of them
-	if ( position.currentRow > metadata.length - 10 ) addRows();
+	if ( frame.crashed || game.phase === 'over' ) return;
 
-	const scoreDOM = document.getElementById( 'score' );
-	if ( scoreDOM ) scoreDOM.innerText = position.currentRow.toString();
+	if ( game.step ) {
 
-}
+		body.rotation.z = THREE.MathUtils.lerp(
+			body.rotation.z,
+			rotationEndFor( game.step.direction ),
+			game.live.progress
+		);
 
-function calculateFinalPosition( currentPosition, moves ) {
+	} else if ( frame.completed ) {
 
-	return moves.reduce( ( position, direction ) => {
-
-		if ( direction === 'forward' )
-			return {
-				rowIndex: position.rowIndex + 1,
-				tileIndex: position.tileIndex,
-			};
-		if ( direction === 'backward' )
-			return {
-				rowIndex: position.rowIndex - 1,
-				tileIndex: position.tileIndex,
-			};
-		if ( direction === 'left' )
-			return {
-				rowIndex: position.rowIndex,
-				tileIndex: position.tileIndex - 1,
-			};
-		if ( direction === 'right' )
-			return {
-				rowIndex: position.rowIndex,
-				tileIndex: position.tileIndex + 1,
-			};
-		return position;
-
-	}, currentPosition );
-
-}
-
-function endsUpInValidPosition( currentPosition, moves ) {
-
-	// Calculate where the player would end up after the move
-	const finalPosition = calculateFinalPosition(
-		currentPosition,
-		moves
-	);
-
-	// Detect if we hit the edge of the board
-	if (
-		finalPosition.rowIndex === - 1 ||
-		finalPosition.tileIndex === minTileIndex - 1 ||
-		finalPosition.tileIndex === maxTileIndex + 1
-	) {
-
-		// Invalid move, ignore move command
-		return false;
-
-	}
-
-	// Detect if we hit a tree
-	const finalRow = metadata[ finalPosition.rowIndex - 1 ];
-	if (
-		finalRow &&
-		finalRow.type === 'forest' &&
-		finalRow.trees.some(
-			( tree ) => tree.tileIndex === finalPosition.tileIndex
-		)
-	) {
-
-		// Invalid move, ignore move command
-		return false;
-
-	}
-
-	return true;
-
-}
-
-// ---------------------------------------------------------------- animation
-
-const clock = new THREE.Clock();
-
-function animateVehicles() {
-
-	const delta = clock.getDelta();
-
-	// Animate cars and trucks
-	metadata.forEach( ( rowData ) => {
-
-		if ( rowData.type === 'car' || rowData.type === 'truck' ) {
-
-			const beginningOfRow = ( minTileIndex - 2 ) * tileSize;
-			const endOfRow = ( maxTileIndex + 2 ) * tileSize;
-
-			rowData.vehicles.forEach( ( { ref } ) => {
-
-				if ( ! ref ) throw Error( 'Vehicle reference is missing' );
-
-				if ( rowData.direction ) {
-
-					ref.position.x =
-						ref.position.x > endOfRow
-							? beginningOfRow
-							: ref.position.x + rowData.speed * delta;
-
-				} else {
-
-					ref.position.x =
-						ref.position.x < beginningOfRow
-							? endOfRow
-							: ref.position.x - rowData.speed * delta;
-
-				}
-
-			} );
-
-		}
-
-	} );
-
-}
-
-const moveClock = new THREE.Clock( false );
-
-function animatePlayer() {
-
-	if ( ! movesQueue.length ) return;
-
-	if ( ! moveClock.running ) moveClock.start();
-
-	const stepTime = 0.2; // Seconds it takes to take a step
-	const progress = Math.min( 1, moveClock.getElapsedTime() / stepTime );
-
-	setPosition( progress );
-	setRotation( progress );
-
-	// Once a step has ended
-	if ( progress >= 1 ) {
-
-		stepCompleted();
-		moveClock.stop();
-
-	}
-
-}
-
-function setPosition( progress ) {
-
-	const startX = position.currentTile * tileSize;
-	const startY = position.currentRow * tileSize;
-	let endX = startX;
-	let endY = startY;
-
-	if ( movesQueue[ 0 ] === 'left' ) endX -= tileSize;
-	if ( movesQueue[ 0 ] === 'right' ) endX += tileSize;
-	if ( movesQueue[ 0 ] === 'forward' ) endY += tileSize;
-	if ( movesQueue[ 0 ] === 'backward' ) endY -= tileSize;
-
-	player.position.x = THREE.MathUtils.lerp( startX, endX, progress );
-	player.position.y = THREE.MathUtils.lerp( startY, endY, progress );
-	player.children[ 0 ].position.z = Math.sin( progress * Math.PI ) * 8;
-
-}
-
-function setRotation( progress ) {
-
-	let endRotation = 0;
-	if ( movesQueue[ 0 ] == 'forward' ) endRotation = 0;
-	if ( movesQueue[ 0 ] == 'left' ) endRotation = Math.PI / 2;
-	if ( movesQueue[ 0 ] == 'right' ) endRotation = - Math.PI / 2;
-	if ( movesQueue[ 0 ] == 'backward' ) endRotation = Math.PI;
-
-	player.children[ 0 ].rotation.z = THREE.MathUtils.lerp(
-		player.children[ 0 ].rotation.z,
-		endRotation,
-		progress
-	);
-
-}
-
-// ---------------------------------------------------------------- hit test
-
-const resultDOM = document.getElementById( 'result-container' );
-const finalScoreDOM = document.getElementById( 'final-score' );
-
-// `Box3.setFromObject` is not in WAMR3D yet: the boxes are built from each object's world
-// position and its size on the board, which matches the tutorial's boxes for these shapes.
-const playerBoundingBox = new THREE.Box3();
-const vehicleBoundingBox = new THREE.Box3();
-const center = new THREE.Vector3();
-const size = new THREE.Vector3();
-
-function hitTest() {
-
-	const row = metadata[ position.currentRow - 1 ];
-	if ( ! row ) return;
-
-	if ( row.type === 'car' || row.type === 'truck' ) {
-
-		player.children[ 0 ].getWorldPosition( center );
-		playerBoundingBox.setFromCenterAndSize( center, size.set( 15, 15, 20 ) );
-
-		row.vehicles.forEach( ( { ref } ) => {
-
-			if ( ! ref ) throw Error( 'Vehicle reference is missing' );
-
-			ref.getWorldPosition( center );
-			const length = row.type === 'car' ? 60 : 105;
-			vehicleBoundingBox.setFromCenterAndSize( center, size.set( length, 33, 40 ) );
-
-			if ( playerBoundingBox.intersectsBox( vehicleBoundingBox ) ) {
-
-				if ( ! resultDOM || ! finalScoreDOM ) return;
-				resultDOM.style.visibility = 'visible';
-				finalScoreDOM.innerText = position.currentRow.toString();
-
-			}
-
-		} );
+		body.rotation.z = rotationEndFor( frame.completed );
 
 	}
 
@@ -780,41 +452,41 @@ function hitTest() {
 
 // ---------------------------------------------------------------- input
 
-document.getElementById( 'forward' )?.addEventListener( 'click', () => queueMove( 'forward' ) );
+document.getElementById( 'forward' )?.addEventListener( 'click', () => game.enqueue( 'forward' ) );
 
-document.getElementById( 'backward' )?.addEventListener( 'click', () => queueMove( 'backward' ) );
+document.getElementById( 'backward' )?.addEventListener( 'click', () => game.enqueue( 'backward' ) );
 
-document.getElementById( 'left' )?.addEventListener( 'click', () => queueMove( 'left' ) );
+document.getElementById( 'left' )?.addEventListener( 'click', () => game.enqueue( 'left' ) );
 
-document.getElementById( 'right' )?.addEventListener( 'click', () => queueMove( 'right' ) );
+document.getElementById( 'right' )?.addEventListener( 'click', () => game.enqueue( 'right' ) );
 
 window.addEventListener( 'keydown', ( event ) => {
 
 	if ( event.key === 'ArrowUp' ) {
 
 		event.preventDefault(); // Avoid scrolling the page
-		queueMove( 'forward' );
+		game.enqueue( 'forward' );
 
 	} else if ( event.key === 'ArrowDown' ) {
 
 		event.preventDefault(); // Avoid scrolling the page
-		queueMove( 'backward' );
+		game.enqueue( 'backward' );
 
 	} else if ( event.key === 'ArrowLeft' ) {
 
 		event.preventDefault(); // Avoid scrolling the page
-		queueMove( 'left' );
+		game.enqueue( 'left' );
 
 	} else if ( event.key === 'ArrowRight' ) {
 
 		event.preventDefault(); // Avoid scrolling the page
-		queueMove( 'right' );
+		game.enqueue( 'right' );
 
 	}
 
 } );
 
-// ---------------------------------------------------------------- main
+// ---------------------------------------------------------------- scene
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color( 0x99c846 );
@@ -843,22 +515,53 @@ player.add( dirLight );
 const camera = Camera();
 player.add( camera );
 
-const scoreDOM = document.getElementById( 'score' );
-
-initializeGame();
-
-document.querySelector( '#retry' )?.addEventListener( 'click', initializeGame );
+// ---------------------------------------------------------------- game lifecycle
 
 function initializeGame() {
 
-	initializePlayer();
-	initializeMap();
+	// Core reset drops old row data and the crash lock and starts a fresh board.
+	game.reset();
+
+	// Scene reset removes the old vehicle groups and builds the new board.
+	buildMapViews();
+	resetPlayerView();
 
 	// Initialize UI
 	if ( scoreDOM ) scoreDOM.innerText = '0';
 	if ( resultDOM ) resultDOM.style.visibility = 'hidden';
 
 }
+
+document.querySelector( '#retry' )?.addEventListener( 'click', initializeGame );
+
+// Small, read-mostly hook used by the local browser acceptance sample
+// (acceptance/browser-check.mjs) to script deterministic scenarios and assert
+// the real DOM wiring. Not required for normal play.
+window.__crossy = {
+	game,
+	player,
+	map,
+	snapshot: () => game.snapshot(),
+	press: ( direction ) => game.enqueue( direction ),
+	reset: () => initializeGame(),
+	// Replace the board with plain row specs (see acceptance/scenarios.mjs),
+	// then rebuild the scene and hide the game-over panel.
+	loadRows: ( rows ) => {
+
+		game.reset( { rows } );
+		buildMapViews();
+		resetPlayerView();
+		if ( scoreDOM ) scoreDOM.innerText = '0';
+		if ( resultDOM ) resultDOM.style.visibility = 'hidden';
+		return game.snapshot();
+
+	},
+	tick: ( dt ) => game.tick( dt ),
+};
+
+initializeGame();
+
+// ---------------------------------------------------------------- main loop
 
 const renderer = Renderer();
 renderer.setAnimationLoop( animate );
@@ -878,11 +581,15 @@ window.addEventListener( 'resize', () => {
 
 } );
 
+const clock = new THREE.Clock();
+
 function animate() {
 
-	animateVehicles();
-	animatePlayer();
-	hitTest();
+	const delta = clock.getDelta();
+	const frame = game.tick( delta );
+
+	syncVehicleViews();
+	syncPlayerView( frame );
 
 	renderer.render( scene, camera );
 	stats.update();

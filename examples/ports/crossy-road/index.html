@@ -27,7 +27,8 @@
 	<details>
 		<summary>What changed besides the import</summary>
 		<ul>
-			<li><code>Box3.setFromObject</code> is not in WAMR3D yet: the hit test builds the boxes from world positions and known sizes.</li>
+			<li>The game state chain (row generation, vehicle cycling, the move queue, live-position collision, crash lock and restart reset) lives in <code>game-core.js</code>, which has no 3D/DOM dependency and is covered by the local samples in <code>acceptance/</code> (<code>node acceptance/run.mjs</code>).</li>
+			<li>Collision is an x/y projection of the tutorial's boxes (player 15×15, car length 60, truck length 105, vehicle width 33) evaluated against the player's interpolated animation position every frame.</li>
 			<li><code>WebGLRenderer</code> → <code>WebGPURenderer</code>, and an opaque background instead of a transparent canvas.</li>
 		</ul>
 	</details>
