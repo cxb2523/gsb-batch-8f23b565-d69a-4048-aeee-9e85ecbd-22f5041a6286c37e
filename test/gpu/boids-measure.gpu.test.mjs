@@ -7,9 +7,33 @@ import assert from 'node:assert/strict';
 import { device } from './harness.mjs';
 import { measureBoids } from '../../js/examples/boids.js';
 import experiments, { randomBoids, stepError, sampleTargets } from '../../js/teach/experiments/boids.js';
+import { boidsStepAt } from '../../js/refs/boids.js';
 import { makeTestContext } from '../../js/teach/measure.js';
 
 const gpuDevice = { device, timestamps: device.features.has('timestamp-query') };
+
+test('predator mode: the real WGSL makes idx 0 accelerate toward the center at maxSpeed*0.5', async (t) => {
+    const n = 3;
+    // idx 0 is 50 px directly above the compute-only world center (500, 350) and at rest; the predator
+    // branch replaces the flocking acceleration with safeNormalize(center - pos) * maxSpeed * 0.5 = (0, 2).
+    const boids = new Float32Array([
+        500, 300, 0, 0,
+        10, 10, 0, 0,
+        990, 690, 0, 0,
+    ]);
+    const r = await measureBoids(gpuDevice, { boids, steps: 1, samples: 1, behaviorMode: 1 });
+    const after = r.snapshots[1].boids;
+    t.diagnostic(`GPU predator idx0 after one step: pos=(${after[0]},${after[1]}) vel=(${after[2]},${after[3]})`);
+    assert.equal(r.params.behaviorMode, 1);
+    assert.equal(r.params.maxSpeed, 4);
+    assert.ok(Math.abs(after[2] - 0) < 1e-5, `predator idx0 vx ${after[2]} should be 0`);
+    assert.ok(Math.abs(after[3] - 2) < 1e-5, `predator idx0 vy ${after[3]} should be 2 (maxSpeed*0.5 toward center)`);
+    assert.ok(Math.abs(after[0] - 500) < 1e-4 && Math.abs(after[1] - 302) < 1e-4, `position ${after[0]},${after[1]}`);
+    // The shipped shader and the float64 reference agree for idx 0 to f32 rounding.
+    const ref = boidsStepAt(Float64Array.from(boids), n, r.params, [0]);
+    assert.ok(Math.abs(after[2] - ref[2]) < 1e-5 && Math.abs(after[3] - ref[3]) < 1e-5,
+        `shader velocity (${after[2]},${after[3]}) vs refs (${ref[2]},${ref[3]})`);
+});
 
 test('one GPU step vs the float64 step, every boid, all behaviour modes', async (t) => {
     const n = 1500;

@@ -234,6 +234,7 @@ struct Boid {
 
 struct Uniforms {
     canvasSize: vec2<f32>,
+    behaviorMode: u32,
 }
 
 @group(0) @binding(0) var<storage, read> boids: array<Boid>;
@@ -286,9 +287,11 @@ fn vertexMain(
         t
     );
 
-    // Special color for first boid in predator mode
+    // The first boid is the predator only in predator mode (behaviorMode == 1): the compute kernel
+    // makes idx 0 chase the center and the others flee from it. In every other mode it keeps the
+    // speed-based color, so the render matches the mode reported by the output panel.
     var finalColor = color;
-    if (instanceIdx == 0u) {
+    if (instanceIdx == 0u && uniforms.behaviorMode == 1u) {
         finalColor = vec3<f32>(1.0, 0.2, 0.2);
     }
 
@@ -522,10 +525,12 @@ class BoidsSimulation {
     }
 
     updateUniforms() {
-        const uniforms = new Float32Array([
-            this.canvas.width,
-            this.canvas.height
-        ]);
+        // Uniforms layout: canvasSize vec2<f32> at 0 (8 bytes), behaviorMode u32 at byte 8; the
+        // fourth float is the struct's trailing padding. The u32 must go through a Uint32Array view.
+        const uniforms = new Float32Array(4);
+        uniforms[0] = this.canvas.width;
+        uniforms[1] = this.canvas.height;
+        new Uint32Array(uniforms.buffer)[2] = this.behaviorMode;
         this.device.queue.writeBuffer(this.uniformBuffer, 0, uniforms);
     }
 
@@ -576,11 +581,13 @@ class BoidsSimulation {
     }
 
     reset() {
+        // Re-seed the boid state in place. The active behaviour mode and maxSpeed are configuration
+        // already in effect and survive a Reset (the page's Reset control rebuilds the simulation and
+        // carries both over explicitly); only the random boid state and frame counter start over.
         this.frameCount = 0;
         this.initializeBoids();
         this.device.queue.writeBuffer(this.boidBuffers[0], 0, this.boids);
         this.currentBuffer = 0;
-        this.behaviorMode = 0;
         this.render();
     }
 
@@ -606,69 +613,104 @@ export async function initBoids(gpuDevice) {
     const canvas = document.getElementById('canvas-boids');
     const output = document.getElementById('output-boids');
 
-    let numBoids = 2000;
-    // The Speed slider (value / 10 = top speed) is the source of truth, also across Reset and count changes (#97)
+    const startButton = document.getElementById('btn-boids-start');
+    const pauseButton = document.getElementById('btn-boids-pause');
+    const resetButton = document.getElementById('btn-boids-reset');
+    const countSlider = document.getElementById('boids-count');
+    const countValue = document.getElementById('boids-count-value');
     const speedSlider = document.getElementById('boids-speed');
-    const sliderSpeed = () => parseInt(speedSlider.value) / 10;
+    const speedValue = document.getElementById('boids-speed-value');
+    const behaviorButtons = [...document.querySelectorAll('.boids-behavior')];
+
+    const BEHAVIOR_MODES = { flock: 0, predator: 1, scatter: 2, vortex: 3 };
+    const BEHAVIOR_NAMES = ['Normal Flocking', 'Predator/Prey', 'Scatter', 'Vortex'];
+
+    // The speed slider is in tenths of a unit/step (value 40 -> maxSpeed 4.0). Dragging it writes the
+    // effective value straight onto the live simulation; rebuilds carry that effective value back to
+    // the slider so control, simulation and output panel always agree.
+    const sliderSpeed = () => parseInt(speedSlider.value, 10) / 10;
+    const speedToSliderValue = (maxSpeed) => String(Math.round(maxSpeed * 10));
+
+    // The count slider's current value is the source of truth for N on every rebuild; its markup
+    // default (2000) is also the initial simulation count.
+    let numBoids = parseInt(countSlider.value, 10);
+
     let simulation = new BoidsSimulation(device, canvas, numBoids, sliderSpeed());
     simulation.render();
+    syncSpeedControl();
 
-    document.getElementById('btn-boids-start').addEventListener('click', () => {
+    startButton.addEventListener('click', () => {
         simulation.start();
         updateOutput();
     });
 
-    document.getElementById('btn-boids-pause').addEventListener('click', () => {
+    pauseButton.addEventListener('click', () => {
         simulation.pause();
         updateOutput();
     });
 
-    document.getElementById('btn-boids-reset').addEventListener('click', () => {
+    // Reset and the count slider both rebuild the simulation. The old simulation's GPU buffers are
+    // destroyed first (destroy(), no leak). The new simulation takes the count slider's current value
+    // and inherits the behaviour mode and top speed already in effect on the old simulation, so a
+    // Reset or a count change can never silently fall back to flock or the constructor default speed.
+    const rebuild = () => {
+        numBoids = parseInt(countSlider.value, 10);
+        const behaviorMode = simulation.behaviorMode;
+        const maxSpeed = simulation.maxSpeed;
         const wasRunning = simulation.running;
-        simulation.destroy();
-        simulation = new BoidsSimulation(device, canvas, numBoids, sliderSpeed());
-        if (wasRunning) simulation.start(); else simulation.render();
-        updateOutput();
-    });
 
-    const countSlider = document.getElementById('boids-count');
-    const countValue = document.getElementById('boids-count-value');
-    countSlider.addEventListener('change', (e) => {
-        numBoids = parseInt(e.target.value);
-        const wasRunning = simulation.running;
         simulation.destroy();
-        simulation = new BoidsSimulation(device, canvas, numBoids, sliderSpeed());
-        if (wasRunning) simulation.start(); else simulation.render();
+        simulation = new BoidsSimulation(device, canvas, numBoids, maxSpeed);
+        simulation.behaviorMode = behaviorMode;
+        syncSpeedControl();
+
+        if (wasRunning) simulation.start();
+        else simulation.render();
         updateOutput();
+        return simulation;
+    };
+
+    resetButton.addEventListener('click', rebuild);
+
+    countSlider.addEventListener('change', (e) => {
+        countValue.textContent = parseInt(e.target.value, 10).toLocaleString();
+        rebuild();
     });
     countSlider.addEventListener('input', (e) => {
-        countValue.textContent = parseInt(e.target.value).toLocaleString();
+        countValue.textContent = parseInt(e.target.value, 10).toLocaleString();
     });
 
-    const speedValue = document.getElementById('boids-speed-value');
     speedSlider.addEventListener('input', (e) => {
-        simulation.maxSpeed = parseInt(e.target.value) / 10;
+        // Applies on the next step's updateParams() write, even while paused (the params uniform is
+        // uploaded at the start of every step; the value is also what updateOutput() reports).
+        simulation.maxSpeed = parseInt(e.target.value, 10) / 10;
         speedValue.textContent = e.target.value;
+        updateOutput();
     });
 
-    document.querySelectorAll('.boids-behavior').forEach(btn => {
+    behaviorButtons.forEach(btn => {
         btn.addEventListener('click', () => {
-            const behavior = btn.dataset.behavior;
-            const modes = { 'flock': 0, 'predator': 1, 'scatter': 2, 'vortex': 3 };
-            simulation.behaviorMode = modes[behavior];
+            simulation.behaviorMode = BEHAVIOR_MODES[btn.dataset.behavior] ?? 0;
             updateOutput();
         });
     });
 
+    // Write the simulation's effective maxSpeed back to the slider control and its label (used after
+    // a rebuild inherited the speed from the previous simulation).
+    function syncSpeedControl() {
+        speedSlider.value = speedToSliderValue(simulation.maxSpeed);
+        speedValue.textContent = speedSlider.value;
+    }
+
     function updateOutput() {
-        const behaviorNames = ['Normal Flocking', 'Predator/Prey', 'Scatter', 'Vortex'];
+        const modeName = BEHAVIOR_NAMES[simulation.behaviorMode] ?? BEHAVIOR_NAMES[0];
 
         output.innerHTML = `<span class="success">✓ Boids Simulation Active</span>
 
 <span class="info">Configuration:</span>
 • Number of boids: ${simulation.numBoids.toLocaleString()}
 • Max speed: ${simulation.maxSpeed.toFixed(1)}
-• Behavior: ${behaviorNames[simulation.behaviorMode]}
+• Behavior: ${modeName}
 • Status: ${simulation.running ? '<span class="success">Running</span>' : '<span class="info">Paused</span>'}
 
 <span class="info">Algorithm (Craig Reynolds):</span>
@@ -686,11 +728,32 @@ export async function initBoids(gpuDevice) {
 <span class="info">Rendering:</span>
 • Triangle per boid, rotated to face direction
 • Color: Speed-based (green=slow, yellow=fast)
-• Predator mode: First boid rendered in red`;
+${simulation.behaviorMode === 1
+        ? '• Predator mode: boid #0 is the red predator chasing the center; the other boids flee from it'
+        : '• Add Predator to make boid #0 the red center-hunting predator'}`;
     }
 
     updateOutput();
-    return simulation;
+
+    // Stable handle for js/main.js (app-state / pause-on-scroll / device report) and for tests: each
+    // rebuild replaces the concrete simulation and destroys its buffers, so forward every property
+    // read/method call to the *current* simulation. The proxy stays transparent (instanceof, fields,
+    // bound methods) and keeps the registered instance from pointing at a destroyed simulation.
+    const liveSimulation = new Proxy(simulation, {
+        get(_target, prop) {
+            const current = simulation;
+            const value = Reflect.get(current, prop, current);
+            return typeof value === 'function' ? value.bind(current) : value;
+        },
+        set(_target, prop, value) {
+            simulation[prop] = value;
+            return true;
+        },
+        has(_target, prop) {
+            return prop in simulation;
+        },
+    });
+    return liveSimulation;
 }
 
 // Every WGSL module this example compiles, exactly as passed to createShaderModule.

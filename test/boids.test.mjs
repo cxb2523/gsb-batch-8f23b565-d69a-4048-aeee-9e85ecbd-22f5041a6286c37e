@@ -51,7 +51,14 @@ test('updateUniforms bytes match WGSL Uniforms; boid buffers hold N vec2+vec2', 
     sim.updateUniforms();
     const w = device.lastWrite(sim.uniformBuffer);
     assert.ok(sim.uniformBuffer.size >= layout.size);
-    assert.deepEqual(decodeStruct(w.bytes, layout), { canvasSize: [800, 600] });
+    assert.deepEqual(decodeStruct(w.bytes, layout), { canvasSize: [800, 600], behaviorMode: 0 });
+    // The render Uniforms carry the active behaviour mode as u32 at byte 8 (the red predator marker
+    // is gated on it in the render shader); writing it through a Uint32 view must decode to 1.
+    sim.behaviorMode = 1;
+    sim.updateUniforms();
+    assert.deepEqual(decodeStruct(device.lastWrite(sim.uniformBuffer).bytes, layout),
+        { canvasSize: [800, 600], behaviorMode: 1 });
+    assert.equal(layout.offsets.behaviorMode, 8);
     assert.equal(boid.size, 16);
     assert.equal(sim.boidBuffers[0].size, 77 * boid.size);
     // initializeBoids keeps positions on the canvas and velocity components within ±maxSpeed/2.
