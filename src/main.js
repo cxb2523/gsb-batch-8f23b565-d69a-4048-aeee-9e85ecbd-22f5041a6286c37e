@@ -424,13 +424,23 @@ Object.defineProperty(renderer.shadowMap, 'needsUpdate', {
 /* NaN, not 0, so the first call cannot decide a cascade has not moved. The
    quantised far target on frame one really can be exactly the origin. */
 const shadowWas = [NaN, NaN, NaN, NaN, NaN, NaN];
-function syncShadow() {
-  if (!shadowRig(player.x, player.y, player.z)) return;
+/* `force` is the teleport reset's guarantee. The per-frame call keeps the
+   move-only scheduling below — a cascade is redrawn only when its quantised
+   anchor actually changed. A teleport is a discontinuity to another arc
+   length, so resetAt passes force=true: both cascade maps are invalidated at
+   their new anchors even when the rig's own moved-key or the shadowWas
+   dedup compares equal (e.g. re-arriving at the station just left), which is
+   what makes the first render after a teleport independent of the maps and
+   target caches left at the old station. */
+function syncShadow(force) {
+  const moved = shadowRig(player.x, player.y, player.z);
+  if (!moved && !force) return;
   shadowPass = true;
   const p = [sun.target.position, sunNear.target.position];
   for (let i = 0; i < 2; i++) {
     const t = p[i], k = i * 3;
-    if (t.x === shadowWas[k] && t.y === shadowWas[k + 1] && t.z === shadowWas[k + 2]) continue;
+    const unchanged = t.x === shadowWas[k] && t.y === shadowWas[k + 1] && t.z === shadowWas[k + 2];
+    if (unchanged && !force) continue;
     shadowWas[k] = t.x; shadowWas[k + 1] = t.y; shadowWas[k + 2] = t.z;
     (i ? sunNear : sun).shadow.needsUpdate = true;
   }
@@ -485,6 +495,63 @@ const perf = createPerf({
   onResize() { syncViewport(); maskRT = null; },
 });
 
+/* ── the one teleport reset path ─────────────────────────────────────────
+ *
+ * There are two entrances to an arc length — a number key and the capture
+ * API's `walkTo` — and exactly ONE implementation of "arrive at d as if the
+ * player had walked the whole wash". `api.walkTo` is a thin delegate to
+ * `resetAt`, and the Digit handler calls `api.walkTo` / `api.lookAt`, so the
+ * keyboard path and the capture path execute the same code. Nothing in the
+ * keyboard path resets state a second way.
+ *
+ * A teleport is a discontinuity, not a fast walk, so every piece of state
+ * with memory across frames is rebuilt from the destination alone:
+ *
+ *   · placeAt — centreline position and the absolute ground height under it;
+ *     zeroed horizontal velocity, vertical velocity, `air = false`; the
+ *     landing-settle spring (`settle`/`settleV`, the knee-bend buffer); and
+ *     the arrival-lift budget `lifted`;
+ *   · player.bob0 — the head-bob phase accumulator (placeAt clears the bob
+ *     offset itself), so the swing restarts from phase zero;
+ *   · syncCamera — the eye is placed at ground + EYE with no bob and no
+ *     settle residual before anything is rendered;
+ *   · syncShadow(true) — both cascade anchors are re-quantised at the new
+ *     station and both maps are invalidated, so the next render does not
+ *     reuse the old station's cascade maps or dedup caches;
+ *   · atmo.setWalk / post.setWalk — the wind/dust clock and the grain phase
+ *     become a pure function of d and freeze there, so the captured frame is
+ *     the destination viewpoint's weather rather than the jump's wall-clock
+ *     history.
+ *
+ * Two things this deliberately does NOT touch: `jumpArmed` and the `keys`
+ * table. Re-arming the jump while Space is still physically held would let
+ * the next frame push off again (the keyup re-arm is the whole anti-bunny-hop
+ * rule), and clearing held movement keys would invent input the player never
+ * released. Because `player.air` is false on arrival, the landing branch in
+ * `step` — and therefore `arrest` and its settle spring — can never fire from
+ * a teleport, so the reset cannot produce a landing rebound or a visible
+ * camera bounce. The jump takeoff, landing and settle code below is unchanged.
+ */
+function resetAt(d) {
+  const dist = +d || 0;
+  placeAt(dist);
+  player.bob0 = 0;
+  syncCamera();
+  syncShadow(true);
+  atmo.setWalk(dist);
+  post.setWalk(dist);
+}
+
+/* The shared orientation half: `api.lookAt` and the number-key spots both
+ * aim relative to the destination station's own path heading plus the spot's
+ * offset, and sync the camera once so the rotation is on the matrix before
+ * the next render. */
+function setLook(yawDeg, pitchDeg) {
+  player.yaw = path.headingAt(currentS()) + (+yawDeg || 0) * DEG;
+  player.pitch = (+pitchDeg || 0) * DEG;
+  syncCamera();
+}
+
 /* ── first-person controls (human only; never touched by walkTo) ───────── */
 
 const keys = Object.create(null);
@@ -503,8 +570,11 @@ canvas.addEventListener('click', () => canvas.requestPointerLock());
 /* Number keys jump to the eight framings the capture harness shoots, which are
    also simply the best places to stand — they were chosen to cover the long view
    up the wash, the ground underfoot, a lit wall, a shaded one, the bend and the
-   sun gap. Routed through the same walkTo/lookAt the harness uses, so a jump
-   lands exactly where a capture would and cannot drift from it. */
+   sun gap. Routed through the same `api.walkTo` → `resetAt` and `api.lookAt` →
+   `setLook` path the harness uses, so a key teleport after a mid-air jump or a
+   live landing settle runs the identical clean reset a direct capture of that
+   arc length gets and cannot drift from it. There is no keyboard-specific
+   reset implementation. */
 /* 1–5 are the capture framings, so what you see is what the critics see. 6–9
    walk the rest of the wash, which runs about 340 m and which those five all
    sit inside the first third of. 0 returns to the start. */
@@ -919,21 +989,14 @@ const api = {
   },
   setPaused(b) { paused = !!b; },
   renderOnce,
+  /* The capture entrance of the single reset path. The number-key handler
+     calls this same method, so "jump then Digit teleport" and "walkTo this
+     arc length" execute identical state, camera, shadow and clock resets. */
   walkTo(d) {
-    placeAt(+d || 0);
-    player.bob0 = 0;
-    syncCamera();
-    syncShadow();
-    /* Settles the air too: the particle clock becomes a pure function of the
-       distance, so a capture is a fixed instant of the weather rather than of
-       the wall clock. */
-    atmo.setWalk(+d || 0);
-    post.setWalk(+d || 0);
+    resetAt(d);
   },
   lookAt(yawDeg, pitchDeg) {
-    player.yaw = path.headingAt(currentS()) + (+yawDeg || 0) * DEG;
-    player.pitch = (+pitchDeg || 0) * DEG;
-    syncCamera();
+    setLook(yawDeg, pitchDeg);
   },
   info() {
     if (lastRenderWasMask) renderOnce();
